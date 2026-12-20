@@ -1,0 +1,26 @@
+{
+  "name": "cheevio-app",
+  "version": "0.1.0",
+  "description": "Cheevio as a Windows app: the site in its own window, with a tray icon, native toasts and a global hotkey.",
+  "main": "main.js",
+  "scripts": {
+    "start": "node launcher.js",
+    "dist": "electron-builder --win portable"
+  },
+  "build": {
+    "appId": "eu.sylent.cheevio",
+    "productName": "Cheevio",
+    "win": {
+      "target": "portable",
+      "icon": "build/icon.ico"
+    },
+    "directories": {
+      "output": "dist"
+    }
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^26.18.0",
+    "png2icons": "^2.0.1"
+  }
+}
