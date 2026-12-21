@@ -1,7 +1,7 @@
 {
   "name": "cheevio-app",
-  "version": "0.1.1",
-  "description": "Cheevio as a Windows app: the site in its own window, with a tray icon, native toasts and a global hotkey.",
+  "version": "0.8.1",
+  "description": "Cheevio companion: a small tray app that shows the achievements you have left in the game you are running.",
   "main": "main.js",
   "scripts": {
     "start": "node launcher.js",

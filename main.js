@@ -1,165 +1,37 @@
-/* Cheevio as a Windows app (cheevio-app).
-   The app is the live site (https://cheevio.sylent.eu) in its own window, plus what a browser
-   tab can't do: a tray icon with the unread count, native Windows toasts for new notifications,
-   a global hotkey that jumps to the profile search, and half-hourly backups of the site's data
-   to Documents/Cheevio. The site talks to this file through window.cheevioApp (preload.js);
-   everything here is inert in a normal browser. */
+/* Cheevio companion (cheevio-app).
+   A small Windows app that lives in the tray and shows one thing: the achievements
+   you have left in the game you are running. It knows the game from Steam's own
+   files (readSteamApps/pollHunting below), asks Cheevio's helper about that one
+   game (companion.js), and shows the answer in a small always-on-top window
+   (companion.html). The website itself stays in your browser; this app is only
+   the companion. */
 
-const { app, BrowserWindow, Tray, Menu, Notification, globalShortcut, ipcMain, shell, nativeImage, clipboard } = require("electron");
+const { app, Tray, Notification, globalShortcut, shell, nativeImage, screen } = require("electron");
 const path = require("path");
 const fs = require("fs");
-const { execFile, execFileSync } = require("child_process");
+const { execFile, execFileSync, spawn } = require("child_process");
 
 const SITE = "https://cheevio.sylent.eu/";
-// The local cheevio folder: when one is found on this PC, the app serves IT on
-// http://localhost:8000 — the one origin the worker allows for sign-in and the API — so the
-// newest local code shows without a push. Anywhere else (the exe on another PC): the live site.
-// Found by walking up from the app: in dev that's the sibling folder; the portable exe runs
-// from a temp folder, so PORTABLE_EXECUTABLE_DIR says where the exe really sits.
-function findSiteDir() {
-  if (process.env.CHEEVIO_SITE_DIR) return process.env.CHEEVIO_SITE_DIR;
-  const starts = [__dirname, process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(process.execPath)];
-  for (const start of starts) {
-    let dir = start;
-    for (let i = 0; i < 6; i++) {
-      const candidate = path.join(dir, "cheevio");
-      try { if (fs.existsSync(path.join(candidate, "index.html"))) return candidate; } catch {}
-      const parent = path.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-  }
-  return null;
-}
-const SITE_DIR = findSiteDir();
-const LOCAL_PORT = 8000;
 const HOTKEY = "CommandOrControl+Shift+C";
-const BACKUP_DIR = path.join(app.getPath("documents"), "Cheevio", "backups");
-const JOURNAL_FILE = path.join(app.getPath("documents"), "Cheevio", "journal.json");
-const BACKUPS_KEPT = 30;
 
 app.setAppUserModelId("Cheevio");   // Windows: toasts show under this name
 // One profile folder for every run. The portable exe unpacks to a new temp folder each time;
-// without this, every run would get a fresh profile (no sign-in, no settings kept) and the
-// single-instance lock below couldn't see the app's other runs.
-app.setPath("userData", path.join(app.getPath("appData"), "Cheevio"));
+// without this, every run would get a fresh profile and the single-instance lock below
+// couldn't see the app's other runs. CHEEVIO_USERDATA overrides it (dev: run side by side).
+app.setPath("userData", process.env.CHEEVIO_USERDATA || path.join(app.getPath("appData"), "Cheevio"));
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 
-let win = null;
 let tray = null;
-let unread = 0;
+let menu = null;
+let companion = null;
 let quitting = false;
-let offlineMode = false;   // the site answered from its keep (api.js): said in the tray's tooltip
-
-function setUnread(n) {
-  unread = Math.max(0, Number(n) || 0);
-  if (tray) {
-    const parts = ["Cheevio"];
-    if (unread) parts.push(`${unread} new notification${unread === 1 ? "" : "s"}`);
-    if (offlineMode) parts.push("offline — saved data");
-    tray.setToolTip(parts.join(" — "));
-  }
-}
-
-function showWindow() {
-  if (!win) return;
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
-}
-
-/** Serve the local cheevio folder on http://localhost:8000. Resolves to false when the port is
- *  busy (then the live site is used). Only same-folder files are served. */
-function startLocalSite() {
-  const http = require("http");
-  const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml",
-    ".png": "image/png", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json",
-    ".webp": "image/webp", ".woff2": "font/woff2" };
-  const server = http.createServer((request, response) => {
-    try {
-      const pathname = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-      let file = path.join(SITE_DIR, pathname === "/" ? "index.html" : pathname);
-      if (file !== SITE_DIR && !file.startsWith(SITE_DIR + path.sep)) { response.writeHead(403); response.end(); return; }
-      if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
-      response.writeHead(200, { "Content-Type": TYPES[path.extname(file).toLowerCase()] || "application/octet-stream" });
-      response.end(fs.readFileSync(file));
-    } catch {
-      response.writeHead(404);
-      response.end("Not found");
-    }
-  });
-  return new Promise((resolve) => {
-    server.once("error", () => resolve(false));
-    server.listen(LOCAL_PORT, "127.0.0.1", () => resolve(true));
-  });
-}
-
-function createWindow(url) {
-  win = new BrowserWindow({
-    width: 1280,
-    height: 900,
-    minWidth: 940,
-    minHeight: 600,
-    backgroundColor: "#000000",
-    icon: path.join(__dirname, "icon-big.png"),
-    title: "Cheevio",
-    // No Windows title bar: the site draws its own (css: .app-titlebar, in-app only). The native
-    // minimize/maximize/close stay as an overlay at the top right, over the site's bar — their
-    // height (38) is the same the css uses (--app-title-h falls back to it).
-    titleBarStyle: "hidden",
-    titleBarOverlay: { color: "#0a0a0a", symbolColor: "#cfcfcf", height: 38 },
-    webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  win.setMenuBarVisibility(false);
-  win.loadURL(url);
-
-  // External links (Steam, Discord…) open in the default browser, not in new app windows.
-  win.webContents.setWindowOpenHandler(({ url: opened }) => {
-    if (opened.startsWith(SITE) || opened.startsWith(`http://localhost:${LOCAL_PORT}`)) { win.loadURL(opened); return { action: "deny" }; }
-    shell.openExternal(opened);
-    return { action: "deny" };
-  });
-
-  // Closing hides to the tray; quitting happens from the tray menu (or Ctrl+Q).
-  win.on("close", (event) => {
-    if (quitting) return;
-    event.preventDefault();
-    win.hide();
-  });
-
-  if (process.env.CHEEVIO_APP_SMOKE) {
-    win.webContents.on("console-message", (event, ...rest) => console.log("[page]", JSON.stringify(event), ...rest));
-    win.webContents.on("did-start-loading", () => console.log("[loading]", win.webContents.getURL()));
-    win.webContents.on("did-fail-load", (event, code, description, url) => console.log("[load failed]", code, description, url));
-    win.webContents.on("did-finish-load", () => console.log("[loaded]", win.webContents.getURL()));
-    setTimeout(() => { console.log("[smoke] quitting, at", win.webContents.getURL()); app.quit(); }, 15000);
-  }
-}
-
-function createTray() {
-  const image = nativeImage.createFromPath(path.join(__dirname, "icon.png")).resize({ width: 16, height: 16 });
-  tray = new Tray(image);
-  setUnread(unread);
-  tray.setToolTip("Cheevio");
-  tray.on("click", () => (win?.isVisible() ? win.hide() : showWindow()));
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "Open Cheevio", click: showWindow },
-    { label: "Quit", click: () => { quitting = true; app.quit(); } },
-  ]));
-}
 
 // --- Now hunting: which game Steam is running ------------------------------------------------------
 // Steam's libraries (registry → libraryfolders.vdf → appmanifest_*.acf) give appid → install
-// folder; the running processes' paths say which install folder is alive. Polled every 15 s and
-// pushed to the site (preload.js: onNowHunting), which shows it in the status bar.
+// folder; the running processes' paths say which install folder is alive. Polled every 15 s;
+// on every change the companion refreshes (companion.js: refresh).
 let huntingApps = null;   // [{ appid, name, dir }] once read
 let huntingNow = null;     // { appid, name } or null
 
@@ -210,12 +82,12 @@ function pollHunting() {
       if (JSON.stringify(now) !== JSON.stringify(huntingNow)) {
         huntingNow = now;
         console.log("[hunting]", now ? now.name : "no game running");
-        if (win) win.webContents.send("app:now-hunting", now);
+        companion?.refresh();
       }
     });
 }
 
-// --- Auto-update: is there a newer exe on GitHub? ---------------------------------------------------
+// --- Auto-update: a newer exe on GitHub? Download it next to this one, offer a restart. ------------
 const APP_REPO = "sylentxd/cheevio-app";   // (the app's repo: change it if it lives elsewhere)
 function versionNewer(tag, current) {
   const parse = (v) => String(v).replace(/^v/i, "").split(".").map((n) => Number(n) || 0);
@@ -231,85 +103,86 @@ async function checkUpdate() {
     if (!response.ok) { console.log(`[update] no release found (HTTP ${response.status})`); return; }
     const release = await response.json();
     const tag = String(release.tag_name || "");
-    if (tag && versionNewer(tag, app.getVersion())) {
-      console.log("[update] newer version:", tag);
-      const toast = new Notification({ title: "Cheevio app update", body: `Version ${tag} is out. Click to open the download page.` });
-      toast.on("click", () => shell.openExternal(`https://github.com/${APP_REPO}/releases/latest`));
-      toast.show();
-    } else {
+    if (!tag || !versionNewer(tag, app.getVersion())) {
       console.log("[update] up to date:", app.getVersion());
+      return;
     }
+    console.log("[update] newer version:", tag);
+    // Packaged portable exe: download the new exe next to the original one, then the
+    // toast offers a restart into it. Dev runs and failed downloads keep the old behavior.
+    const asset = (release.assets ?? []).find((a) => /\.exe$/i.test(a.name || ""));
+    const dir = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(process.execPath);
+    if (app.isPackaged && asset?.browser_download_url) {
+      const target = path.join(dir, asset.name);
+      try {
+        const download = await fetch(asset.browser_download_url, { headers: { "User-Agent": "cheevio-app" } });
+        if (!download.ok) throw new Error(`HTTP ${download.status}`);
+        fs.writeFileSync(target + ".part", Buffer.from(await download.arrayBuffer()));
+        fs.renameSync(target + ".part", target);
+        console.log("[update] downloaded:", target);
+        const toast = new Notification({ title: "Cheevio app update",
+          body: `${asset.name} was downloaded next to this exe. Click to quit and start it.` });
+        toast.on("click", () => {
+          // The single-instance lock stops the new exe while this one runs, so quit first.
+          app.once("quit", () => spawn(target, [], { detached: true, stdio: "ignore" }).unref());
+          quitting = true;
+          app.quit();
+        });
+        toast.show();
+        return;
+      } catch (error) {
+        console.log("[update] download failed:", error.message);
+      }
+    }
+    const toast = new Notification({ title: "Cheevio app update", body: `Version ${tag} is out. Click to open the download page.` });
+    toast.on("click", () => shell.openExternal(`https://github.com/${APP_REPO}/releases/latest`));
+    toast.show();
   } catch (error) {
     console.log("[update] check failed:", error.message);
   }
 }
 
-app.whenReady().then(async () => {
-  const local = SITE_DIR !== null && await startLocalSite();
-  const url = local ? `http://localhost:${LOCAL_PORT}/` : SITE;
-  console.log(local ? `[app] serving the local site from ${SITE_DIR}` : "[app] loading the live site");
-  createWindow(url);
+function createTray() {
+  const image = nativeImage.createFromPath(path.join(__dirname, "icon.png")).resize({ width: 16, height: 16 });
+  tray = new Tray(image);
+  tray.setToolTip("Cheevio companion");
+  tray.on("click", () => companion?.toggle());
+  // Right-click: the Cheevio-styled menu (menu.js) — the native Windows menu cannot
+  // be styled, so it is a small frameless window in the site's colors instead.
+  // Anchored to the cursor, which sits on the tray icon at right-click.
+  menu = require("./menu.js").createMenu({
+    getAnchor: () => screen.getCursorScreenPoint(),
+    actions: {
+      show: () => companion?.show(),
+      site: () => shell.openExternal(SITE),
+      settings: () => companion?.openSettings(),
+      quit: () => { quitting = true; app.quit(); },
+    },
+  });
+  tray.on("right-click", () => menu.open());
+}
+
+app.whenReady().then(() => {
+  // The companion first: the tray menu reads its settings, and its status text
+  // (onStatus) goes into the tray tooltip.
+  companion = require("./companion.js").createCompanion({
+    getGame: () => huntingNow,
+    isQuitting: () => quitting,
+    onStatus: (text) => { if (tray) tray.setToolTip(text); },
+  });
   createTray();
-  // The running game, once the page is up (and then on every change, pollHunting).
-  win.webContents.on("did-finish-load", () => { if (huntingNow) win.webContents.send("app:now-hunting", huntingNow); });
+  companion.start();
   pollHunting();
   setInterval(pollHunting, 15000);
   checkUpdate();
   setInterval(checkUpdate, 6 * 3600 * 1000);
 
-  // The global hotkey: show the app and jump to the profile search (the site listens via preload).
-  globalShortcut.register(HOTKEY, () => {
-    showWindow();
-    win?.webContents.send("app:search");
-  });
-
-  // From the site (preload.js): a native toast, the tray's unread count, a backup file.
-  ipcMain.on("app:notify", (event, { title, body }) => {
-    if (!Notification.isSupported()) return;
-    const toast = new Notification({ title: String(title ?? "Cheevio"), body: String(body ?? ""), icon: path.join(__dirname, "icon.png") });
-    toast.on("click", showWindow);
-    toast.show();
-  });
-  ipcMain.on("app:unread", (event, n) => setUnread(n));
-  // The app's version, for the site's status bar.
-  ipcMain.handle("app:version", () => app.getVersion());
-  // The clipboard's text, for the sidebar's paste button (no permission prompt this way).
-  ipcMain.handle("app:clipboard", () => clipboard.readText());
-  // Offline mode: the site's answers came from its keep (api.js) — said in the tray's tooltip.
-  ipcMain.on("app:offline", (event, on) => { offlineMode = Boolean(on); setUnread(unread); });
-  // The hunt journal: one file in Documents/Cheevio, written atomically (temp file, then rename).
-  ipcMain.handle("app:journal-load", () => {
-    try { return fs.readFileSync(JOURNAL_FILE, "utf8"); } catch { return ""; }
-  });
-  ipcMain.on("app:journal-save", (event, json) => {
-    try {
-      fs.mkdirSync(path.dirname(JOURNAL_FILE), { recursive: true });
-      fs.writeFileSync(JOURNAL_FILE + ".tmp", String(json ?? ""));
-      fs.renameSync(JOURNAL_FILE + ".tmp", JOURNAL_FILE);
-    } catch (error) {
-      console.error("journal:", error.message);
-    }
-  });
-  ipcMain.on("app:backup", (event, json) => {
-    try {
-      fs.mkdirSync(BACKUP_DIR, { recursive: true });
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      fs.writeFileSync(path.join(BACKUP_DIR, `backup-${stamp}.json`), String(json ?? "{}"));
-      // Keep only the newest BACKUPS_KEPT files.
-      const files = fs.readdirSync(BACKUP_DIR).filter((name) => name.startsWith("backup-")).sort();
-      for (const old of files.slice(0, Math.max(0, files.length - BACKUPS_KEPT))) {
-        fs.unlinkSync(path.join(BACKUP_DIR, old));
-      }
-    } catch (error) {
-      console.error("backup:", error.message);
-    }
-  });
-
-  app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(url); else showWindow(); });
+  // The global hotkey: flip the companion over your game and back.
+  globalShortcut.register(HOTKEY, () => companion?.toggle());
 });
 
-app.on("before-quit", () => { quitting = true; });
+app.on("before-quit", () => { quitting = true; companion?.stop(); });
 app.on("will-quit", () => globalShortcut.unregisterAll());
-app.on("second-instance", showWindow);
+app.on("second-instance", () => companion?.show());
 // Subscribed, so the default quit-on-all-closed doesn't happen: the tray keeps the app alive.
 app.on("window-all-closed", () => {});
