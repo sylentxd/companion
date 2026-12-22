@@ -1,10 +1,49 @@
-# Cheevio Companion
+<p align="center"><img src="src-tauri/icons/icon.png" alt="" width="96"></p>
+
+<h1 align="center">Cheevio Companion</h1>
+
+<p align="center">
+  <b>The achievements you have left, right over your game.</b><br>
+  A small Windows app for <a href="https://cheevio.sylent.eu">Cheevio</a>. Free, no sign-in.
+</p>
+
+<p align="center"><a href="https://github.com/sylentxd/companion/releases/latest/download/Cheevio-Companion-setup.exe"><b>Download for Windows →</b></a></p>
+
+<p align="center"><img src="https://cheevio.sylent.eu/assets/companion/overlay.webp" alt="Cheevio Companion over a game" width="800"></p>
+
+## What it does
+
+- **Knows what you're playing:** start a Steam game and it shows your progress and what's left, rarest first.
+- **Unlock pop-ups:** the moment Steam notes an unlock, with how rare it is.
+- **A goal to chase:** star the achievements you want and pin one as your goal.
+- **The weekly challenge:** your points and your place, without leaving the game.
+- **Stays out of the way:** see-through, click-through, a mini bar, and quiet hours at night.
+- **Nothing to sign in to:** it reads Steam's own files on your PC and never changes them.
+
+<table>
+  <tr>
+    <td><img src="https://cheevio.sylent.eu/assets/companion/popup.webp" alt="Unlock pop-up"></td>
+    <td><img src="https://cheevio.sylent.eu/assets/companion/lists.webp" alt="Your lists"></td>
+  </tr>
+</table>
+
+## Install
+
+1. [Download the installer](https://github.com/sylentxd/companion/releases/latest/download/Cheevio-Companion-setup.exe) and run it. No admin rights needed.
+2. Windows may warn you, because the app isn't code-signed yet. Click **More info**, then **Run anyway**.
+3. Start a Steam game.
+
+It updates itself.
+
+<details>
+<summary><b>For developers</b></summary>
+
 
 A small Windows app that lives in the tray and shows one thing: the achievements you
 have left in the game you are running. The website (https://cheevio.sylent.eu) stays
 in your browser; this app is only the companion.
 
-## Run it
+### Run it
 
 ```
 npm install
@@ -20,7 +59,7 @@ The build tools (Rust, and MinGW as the linker) live in one folder of their own,
 `%LOCALAPPDATA%\cheevio-build`, which `build.cmd` finds; nothing else on the PC was changed for
 them. With Rust installed the usual way instead, `build.cmd` just uses that.
 
-## Where things are
+### Where things are
 
 - `src-tauri/src/core.rs`: what it all means — sessions, unlocks, stars, settings, the
   views. No windows, network or Steam files in it, so `tests.rs` can test all of it.
@@ -32,7 +71,7 @@ them. With Rust installed the usual way instead, `build.cmd` just uses that.
 - `CHEEVIO_USERDATA` (another data folder, side by side with the real app) and `CHEEVIO_STEAM_DIR`
   (another Steam folder) are for testing.
 
-## What it does
+### What it does
 
 - **Companion window** (`ui/companion.html`):
   frameless and transparent, rounded corners with a thin border, held at the highest
@@ -131,7 +170,7 @@ them. With Rust installed the usual way instead, `build.cmd` just uses that.
 - **Little memory while hidden**: a window hidden for a minute is taken down, and made again
   when it's wanted.
 
-## Notes
+### Notes
 
 - The helper only answers Cheevio's own pages, so the companion's requests carry the
   site's Origin (`https://cheevio.sylent.eu`) — this is Cheevio's own app asking its own
@@ -145,3 +184,9 @@ them. With Rust installed the usual way instead, `build.cmd` just uses that.
   helper do alone.
 - Always-on-top may not show over games running in exclusive fullscreen; a normal app
   cannot draw inside a game like Steam's overlay does.
+
+</details>
+
+---
+
+<sub>Made by Sylent. Not affiliated with Valve or Steam.</sub>
