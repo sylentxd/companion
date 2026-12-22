@@ -93,6 +93,7 @@ struct Data {
     changed_at: i64, // when the hunts, goals or notes last changed (ms): the newer copy wins a sync
     account: Option<Account>, // the Cheevio account they sync with
     focus_since: BTreeMap<String, i64>, // when each game's goal was set (ms): the focus timer counts play since
+    feats: Vec<String>, // the app's cheevos on Cheevio it saw: "called-it", "silent-night", "do-not-disturb" (kept with the hunts)
     settings: Settings,
 }
 
@@ -436,7 +437,9 @@ impl<H: Host> Core<H> {
     /// Send the app's part (when signed in).
     pub fn sync(&mut self) {
         let Some(token) = self.data.account.as_ref().map(|a| a.token.clone()) else { return };
-        let mine = json!({ "hunts": self.data.hunts, "goals": self.data.goals, "notes": self.data.notes, "at": self.data.changed_at });
+        // (Signed in here: Sync or Swim, every time.)
+        let feats: Vec<&str> = self.data.feats.iter().map(String::as_str).chain(["sync-or-swim"]).collect();
+        let mine = json!({ "hunts": self.data.hunts, "goals": self.data.goals, "notes": self.data.notes, "feats": feats, "at": self.data.changed_at });
         self.host.sync(&token, mine);
     }
 
@@ -454,6 +457,10 @@ impl<H: Host> Core<H> {
         let goals: Option<BTreeMap<String, String>> = serde_json::from_value(theirs["goals"].clone()).ok();
         let notes: Option<BTreeMap<String, String>> = serde_json::from_value(theirs["notes"].clone()).ok();
         let at = theirs["at"].as_i64().unwrap_or(0);
+        // (Cheevos seen on another PC: kept here too, never lost.)
+        for feat in serde_json::from_value::<Vec<String>>(theirs["feats"].clone()).unwrap_or_default() {
+            if feat != "sync-or-swim" && !self.data.feats.contains(&feat) { self.data.feats.push(feat); }
+        }
         if account.fresh {
             for (game, ids) in hunts.unwrap_or_default() {
                 let mine = self.data.hunts.entry(game).or_default();
@@ -538,6 +545,8 @@ impl<H: Host> Core<H> {
     pub fn set_setting(&mut self, key: &str, value: Value) {
         if !Settings::fits(key, &value) { return; }
         self.data.settings.0.insert(key.into(), value);
+        // Quiet hours of their own (not the usual 23 to 8): Do Not Disturb, on Cheevio.
+        if matches!(key, "quietFrom" | "quietTo") && (self.data.settings.hour("quietFrom"), self.data.settings.hour("quietTo")) != (23, 8) { self.earn("do-not-disturb"); }
         self.save();
         if key == "miniMode" { self.mode = Mode::Game; }
         self.host.settings_changed(key, &self.data.settings);
@@ -659,6 +668,9 @@ impl<H: Host> Core<H> {
         self.list = Some(list);
         self.looked_at = Some(game.appid);
         if fresh.is_empty() { return; }
+        // The app's cheevos on Cheevio: the game's goal unlocked (Called It), an unlock in quiet hours (Silent Night).
+        if fresh.iter().any(|u| self.data.goals.get(&u.appid.to_string()).is_some_and(|goal| *goal == u.id)) { self.earn("called-it"); }
+        if self.quiet() { self.earn("silent-night"); }
         let names: Vec<String> = fresh.iter().take(3).map(|u| {
             let hidden = self.def(game.appid, &u.id).is_some_and(|d| d.hidden);
             format!("{}{}", if hidden { "Hidden achievement" } else { &u.name }, pct(u.percent))
@@ -678,6 +690,14 @@ impl<H: Host> Core<H> {
         }
         self.data.unlocks.append(&mut fresh);
         self.save();
+    }
+
+    /// One of the app's cheevos on Cheevio seen (kept with the hunts, and sent: js/app.js syncAccount unlocks it).
+    fn earn(&mut self, feat: &str) {
+        if self.data.feats.iter().any(|f| f == feat) { return; }
+        self.data.feats.push(feat.into());
+        self.data.changed_at = self.ms();
+        self.sync();
     }
 
     fn def(&self, appid: u32, id: &str) -> Option<&Def> { self.defs.get(&appid)?.iter().find(|d| d.id == id) }
@@ -765,7 +785,7 @@ impl<H: Host> Core<H> {
     // --- The views (ui/companion.html draws them) ---
 
     fn url(&self, appid: u32) -> String {
-        format!("{SITE}?u={}&app={appid}", self.identity.as_ref().map_or("", |who| &who.steamid))
+        format!("{SITE}?u={}&app={appid}&from=app", self.identity.as_ref().map_or("", |who| &who.steamid))
     }
 
     fn game_name(&self, appid: u32) -> String {

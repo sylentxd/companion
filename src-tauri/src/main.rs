@@ -769,7 +769,7 @@ fn page(core: &mut Core<Desk>, window: &str, action: &str, value: Value, bus: &B
         ("menu", action) => {
             core.host.hide("menu");
             match action {
-                "show" => show(core), "site" => open_link(SITE), "settings" => core.host.open_settings(),
+                "show" => show(core), "site" => open_link(&format!("{SITE}?from=app")), "settings" => core.host.open_settings(),
                 "quit" => { let _ = bus.send(Msg::Quit); } _ => {}
             }
         }

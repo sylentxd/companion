@@ -113,6 +113,20 @@ fn history(c: &mut Core<Fake>) -> usize { c.set_view("history"); let n = c.host.
     assert!(c.host.toasts.is_empty()); assert_eq!(history(&mut c), 1); // kept, not said
 }
 
+#[test] fn the_apps_cheevos_go_with_the_sync() {
+    let mut c = core("feats"); c.game_changed(game()); answer(&mut c, list(21)); c.signed_in("tok", "Sylent");
+    let feats = |c: &Core<Fake>| c.host.synced.last().unwrap()["feats"].clone();
+    assert_eq!(feats(&c), json!(["sync-or-swim"])); // signed in: Sync or Swim, every time
+    c.toggle_goal(HK, "A21"); c.host.now = at(22, 23, 10); c.host.local.insert("1".into(), local(22, at(22, 23, 9))); c.local_changed();
+    assert_eq!(feats(&c), json!(["called-it", "silent-night", "sync-or-swim"])); // the goal, in quiet hours
+    c.set_setting("quietFrom", json!(23)); assert!(!feats(&c).as_array().unwrap().contains(&json!("do-not-disturb"))); // the usual hours: not yet
+    c.set_setting("quietFrom", json!(22)); assert!(feats(&c).as_array().unwrap().contains(&json!("do-not-disturb")));
+    // Seen on another PC: kept here too.
+    let at = c.host.synced.last().unwrap()["at"].as_i64().unwrap();
+    c.sync_came(Some(json!({ "hunts": {}, "goals": {}, "notes": {}, "feats": ["sync-or-swim", "other"], "at": at + 1 }))); c.sync();
+    assert!(feats(&c).as_array().unwrap().contains(&json!("other")) && feats(&c).as_array().unwrap().contains(&json!("called-it")));
+}
+
 #[test] fn stars_settings_and_sound() {
     let mut c = core("stars"); c.game_changed(game()); answer(&mut c, list(21)); assert_eq!(c.host.view["next"][0]["id"], "A62");
     c.toggle_hunt(HK, "A30"); assert_eq!((c.host.view["next"][0]["id"].clone(), c.host.view["next"][0]["hunted"].clone()), (json!("A30"), json!(true)));
