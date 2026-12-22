@@ -38,7 +38,7 @@ function createMenu(options) {
       win.focus();
       return;
     }
-    win = new BrowserWindow({ width: 240, height: 200, frame: false, transparent: true,
+    win = new BrowserWindow({ width: 280, height: 200, frame: false, transparent: true,
       backgroundColor: "#00000000", show: false, alwaysOnTop: true, resizable: false,
       skipTaskbar: true, title: "Cheevio menu",
       webPreferences: { preload: path.join(__dirname, "preload-menu.js"),

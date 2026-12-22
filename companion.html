@@ -45,7 +45,16 @@
       transition: color .15s ease; }
     .view-btn:hover { color: #f2f2f2; }
     .view-btn.active { color: var(--perfect); }
-    #view { padding: 0 0 10px; }
+    /* The header stays; only what's under it scrolls, with a thin bar in the site's colors. */
+    html, body { height: 100%; overflow: hidden; }
+    #full:not([hidden]) { display: flex; flex-direction: column; max-height: 100%; }
+    #full header, #full .brand-line { flex: none; }
+    #view { padding: 0 0 10px; min-height: 0; overflow-y: auto; }
+    #view::-webkit-scrollbar { width: 8px; }
+    #view::-webkit-scrollbar-track { background: transparent; }
+    #view::-webkit-scrollbar-thumb { background: #2c2c2c; border-radius: 4px; border: 2px solid transparent; background-clip: content-box; }
+    #view::-webkit-scrollbar-thumb:hover { background: #454545; background-clip: content-box; border: 2px solid transparent; }
+    .still * { animation: none !important; }   /* the same game or list drawn again: no fading in anew */
     .note { color: #858585; font-size: 12px; line-height: 1.5; padding: 10px 12px; }
     .banner { position: relative; height: 92px; -webkit-app-region: drag; }
     .banner-img { position: absolute; inset: 0; width: 100%; height: 100%;
@@ -248,7 +257,12 @@
       view.innerHTML = html;
     }
 
+    let drawn = null;   // what was drawn last (which game or list)
     function render(v) {
+      const what = v.state + ":" + (v.appid ?? "") + ":" + (v.steamid ?? "");
+      view.classList.toggle("still", what === drawn);
+      if (what !== drawn) view.scrollTop = 0;
+      drawn = what;
       // The account picker: only when more than one Steam user exists on this PC.
       const picker = document.getElementById("account-picker");
       if (v.identities && v.identities.length > 1) {

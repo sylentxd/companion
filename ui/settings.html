@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cheevio settings</title>
+  <!-- Geom, same as the website and the companion window. -->
+  <link href="https://fonts.googleapis.com/css2?family=Geom:ital,wght@0,300..900;1,300..900&display=swap" rel="stylesheet">
+  <style>
+    :root { color-scheme: dark;
+      /* The website's design tokens (cheevio/css/styles.css) — the same colors as the site. */
+      --panel: #070707; --panel-hover: #0d0d0d;
+      --text: #f2f2f2; --text-soft: #a8a8a8; --text-muted: #858585;
+      --line: #1f1f1f; --line-hover: #4a4a4a;
+      --brand: #aa0030; --perfect: #ff5c86;
+    }
+    * { box-sizing: border-box; margin: 0; }
+    html, body { background: transparent; }
+    body { padding: 10px; color: var(--text);
+      font: 13px "Geom", system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+      user-select: none; }
+    .window { background: rgba(7,7,7,0.96); border: 1px solid var(--line);
+      border-radius: 16px; overflow: hidden; }
+    header { display: flex; align-items: center; padding: 10px 14px;
+      border-bottom: 1px solid var(--line); }
+    /* The site's brand gradient (css: --perfect-gradient), as a thin line under the header. */
+    .brand-line { height: 2px; background: linear-gradient(90deg, var(--brand), var(--perfect)); }
+    header b { color: #a8a8a8; font-weight: 600; font-size: 13px; }
+    header .spacer { flex: 1; }
+    .close-btn { background: none; border: none; color: #858585; font-size: 14px;
+      cursor: pointer; padding: 0 2px; transition: color .15s ease; }
+    .close-btn:hover { color: #f2f2f2; }
+    main { padding: 6px 14px 12px; }
+    .row { display: flex; align-items: center; gap: 8px; padding: 7px 0;
+      border-bottom: 1px solid rgba(255,255,255,0.05); }
+    .row[hidden] { display: none; }   /* display:flex above would override the hidden attribute */
+    .row:last-child { border-bottom: none; }
+    .row label { display: flex; align-items: center; gap: 8px; cursor: pointer; flex: 1; }
+    .row .lbl { color: #c8c8c8; flex: 1; }
+    .row .hint { color: #858585; font-size: 11px; }
+    input[type="checkbox"], input[type="radio"] { accent-color: var(--perfect); width: 15px; height: 15px;
+      cursor: pointer; flex: none; }
+    input:disabled { opacity: 0.4; cursor: default; }
+    .opts { display: flex; gap: 12px; }
+    .opts label { flex: none; color: #c8c8c8; font-size: 12px; }
+    /* The site's segmented control (css: .segmented/.segmented-button): pill buttons. */
+    .segmented { display: inline-flex; gap: 6px; }
+    .seg-btn { padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px;
+      background: transparent; color: var(--text-muted); font: inherit; font-size: 12px;
+      cursor: pointer; transition: color .2s, border-color .2s, background .2s; }
+    .seg-btn:hover { color: var(--text-soft); border-color: var(--line-hover); }
+    .seg-btn.active { color: var(--text); border-color: var(--line-hover); background: #141414; }
+    select { background: #070707; color: var(--text-soft); border: 1px solid var(--line);
+      border-radius: 6px; font: inherit; font-size: 12px; padding: 2px 4px; cursor: pointer; }
+    select:disabled { opacity: 0.4; cursor: default; }
+  </style>
+</head>
+<body>
+  <div class="window">
+    <header data-drag>
+      <b>Settings</b>
+      <span class="spacer"></span>
+      <button class="close-btn" id="close-btn" title="Close">×</button>
+    </header>
+    <div class="brand-line"></div>
+    <main>
+      <div class="row"><label><input type="checkbox" data-key="quietHours">
+        <span class="lbl">Quiet hours <span class="hint">no toasts or chime</span></span></label>
+        <span class="opts">
+          <select data-key="quietFrom" data-type="number" class="quiet-hour" title="Quiet from"></select>
+          <span class="hint">–</span>
+          <select data-key="quietTo" data-type="number" class="quiet-hour" title="Quiet until"></select>
+        </span></div>
+      <div class="row"><label><input type="checkbox" data-key="showOnStart">
+        <span class="lbl">Show window at start</span></label></div>
+      <div class="row"><label><input type="checkbox" data-key="clickThrough">
+        <span class="lbl">Click-through mode <span class="hint">clicks pass to the game</span></span></label></div>
+      <div class="row"><label><input type="checkbox" data-key="autoFade">
+        <span class="lbl">Auto-fade <span class="hint">see-through until hovered</span></span></label></div>
+      <div class="row" id="fade-row"><span class="lbl">See-through level</span>
+        <span class="opts">
+          <label><input type="radio" name="fadeLevel" data-key="fadeLevel" data-type="number" value="0.3">30%</label>
+          <label><input type="radio" name="fadeLevel" data-key="fadeLevel" data-type="number" value="0.5">50%</label>
+          <label><input type="radio" name="fadeLevel" data-key="fadeLevel" data-type="number" value="0.7">70%</label>
+        </span></div>
+      <div class="row"><label><input type="checkbox" data-key="miniMode">
+        <span class="lbl">Mini bar mode <span class="hint">one thin line</span></span></label></div>
+      <div class="row"><label><input type="checkbox" data-key="sound">
+        <span class="lbl">Sound on unlock <span class="hint">a short chime</span></span></label></div>
+      <div class="row"><span class="lbl">Summary at <span class="hint">daily, and Sundays</span></span>
+        <span class="opts"><select data-key="summaryHour" data-type="number" title="Daily and weekly summary time"></select></span></div>
+      <div class="row"><span class="lbl">Window size</span>
+        <span class="segmented" id="size-seg">
+          <button type="button" class="seg-btn" data-size="small">Small</button>
+          <button type="button" class="seg-btn" data-size="medium">Medium</button>
+          <button type="button" class="seg-btn" data-size="large">Large</button>
+        </span></div>
+      <div class="row" id="sw-row" hidden><label><input type="checkbox" id="sw">
+        <span class="lbl">Start with Windows</span></label></div>
+    </main>
+  </div>
+  <script src="bridge.js"></script>
+  <script>
+    // The panel talks to the app over bridge.js: get the state, send
+    // changes, receive fresh state (also when something else changed a setting).
+    // Hour dropdowns (0–23) for the quiet hours and the summary time.
+    document.querySelectorAll("select[data-key]").forEach((sel) => {
+      for (let h = 0; h < 24; h++) {
+        const opt = document.createElement("option");
+        opt.value = String(h);
+        opt.textContent = String(h).padStart(2, "0") + ":00";
+        sel.appendChild(opt);
+      }
+    });
+    function apply(s) {
+      document.querySelectorAll("input[data-key], select[data-key]").forEach((el) => {
+        if (el.tagName === "SELECT") el.value = String(s[el.dataset.key]);
+        else if (el.type === "checkbox") el.checked = Boolean(s[el.dataset.key]);
+        else el.checked = String(s[el.dataset.key]) === el.value;
+      });
+      // See-through level only means something while auto-fade is on.
+      const fadeOn = Boolean(s.autoFade);
+      document.querySelectorAll('input[name="fadeLevel"]').forEach((el) => { el.disabled = !fadeOn; });
+      // The quiet-hours clock only means something while quiet hours are on.
+      const quietOn = Boolean(s.quietHours);
+      document.querySelectorAll("select.quiet-hour").forEach((el) => { el.disabled = !quietOn; });
+      // The segmented window-size control marks the current size.
+      document.querySelectorAll("#size-seg .seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.size === s.size);
+      });
+      // Start with Windows exists only in the packaged exe.
+      const swRow = document.getElementById("sw-row");
+      if (s.startWithWindows == null) { swRow.hidden = true; }
+      else { swRow.hidden = false; document.getElementById("sw").checked = Boolean(s.startWithWindows); }
+    }
+    window.settings.onUpdate(apply);
+    document.addEventListener("change", (event) => {
+      const el = event.target;
+      if (el.id === "sw") { window.settings.set("startWithWindows", el.checked); return; }
+      const key = el.dataset.key;
+      if (!key) return;
+      const value = el.type === "checkbox" ? el.checked
+        : el.dataset.type === "number" ? Number(el.value) : el.value;
+      window.settings.set(key, value);
+    });
+    document.getElementById("size-seg").addEventListener("click", (event) => {
+      const btn = event.target.closest(".seg-btn");
+      if (btn) window.settings.set("size", btn.dataset.size);
+    });
+    document.getElementById("close-btn").addEventListener("click", () => window.settings.close());
+  </script>
+</body>
+</html>

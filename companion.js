@@ -13,8 +13,8 @@
    clock, start hidden, click-through, chosen account, sound, window size, fade level,
    window position) — all editable in one settings panel (settings.html, opened from
    the tray's Settings… item or a right-click on the window).
-   A file watch on Steam's own userdata folder refreshes the moment Steam writes anything
-   for the running game — the helper's cached answers can still delay what it shows.
+   New unlocks come from Steam's own files on this PC (steam-stats.js), watched while a game runs:
+   the helper keeps its answers, so alone it could miss them until long after.
    Nothing leaves the PC except the helper questions. */
 
 const { app, BrowserWindow, Notification, shell, ipcMain, screen } = require("electron");
@@ -22,6 +22,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const { execFile, execFileSync } = require("child_process");
+const { readLocalUnlocks, statsDir, statsFile } = require("./steam-stats.js");
 
 const HELPER = "https://cheevio.marttinjx.workers.dev";
 const ORIGIN = "https://cheevio.sylent.eu";
@@ -33,12 +34,17 @@ const SIZES = { small: { w: 300, h: 440 }, medium: { w: 340, h: 520 }, large: { 
 const SUMMARY_HOUR = 21;         // daily + weekly summary: the first look after 9 pm
 const QUIET_FROM = 23, QUIET_TO = 8;   // quiet hours: no toasts between 23:00 and 8:00
 const DATA_KEEP_MS = 30 * 24 * 3600 * 1000;   // sessions and unlocks are kept 30 days
+const ASK_MS = 20 * 1000;        // the helper not answering for this long: given up until the next look
+const EARLY_MS = 10 * 60 * 1000; // an unlock dated up to this long before the session still counts as its own (clocks differ)
 const STEAM_ID_BASE = 76561197960265728n;   // steamid64 → accountid: subtract this
+
+// The exe Windows starts at sign-in: the portable one itself, not the temp folder it unpacks to.
+const EXE = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
 
 /** Where Steam lives on this PC (the same registry read main.js uses). */
 function steamPath() {
   try {
-    const reg = execFileSync("reg", ["query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath"], { encoding: "utf8", timeout: 5000 });
+    const reg = execFileSync("reg", ["query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath"], { encoding: "utf8", timeout: 5000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     return reg.split(/\r?\n/).find((l) => l.includes("SteamPath"))?.split("REG_SZ")[1]?.trim() || null;
   } catch { return null; }
 }
@@ -112,18 +118,34 @@ function createCompanion(options = {}) {
     if (!Notification.isSupported()) return;
     new Notification({ title, body, icon: path.join(__dirname, "icon.png") }).show();
   });
-  const steamRoot = options.steamRoot ?? steamPath();   // injectable (the test harness uses it)
+  let steamRoot = options.steamRoot ?? steamPath();   // injectable (the test harness uses it)
   const playChimeSound = options.chime ?? playChime;     // the player, injectable (the harness records it)
 
   /* --- The local data file ------------------------------------------------------ */
   const DATA_FILE = path.join(app.getPath("userData"), "companion-data.json");
+  let setAside = false;   // the file there couldn't be read: moved out of the way before the next save, never written over
   let data = loadData();
 
+  /** A data file's contents; throws when it can't be read or isn't one (error.code "ENOENT": there is none). */
+  function readData(file) {
+    const kept = JSON.parse(fs.readFileSync(file, "utf8"));
+    const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+    if (!isMap(kept)) throw new Error("not the companion's data");
+    const out = { sessions: [], unlocks: [], hunts: {}, games: {}, summaryShown: null, weeklyShown: null, settings: {}, ...kept };
+    if (!Array.isArray(out.sessions) || !Array.isArray(out.unlocks) || ![out.hunts, out.games, out.settings].every(isMap)) {
+      throw new Error("not the companion's data");
+    }
+    return out;
+  }
   function loadData() {
-    try {
-      return { sessions: [], unlocks: [], hunts: {}, games: {}, summaryShown: null, weeklyShown: null,
-        settings: {}, ...JSON.parse(fs.readFileSync(DATA_FILE, "utf8")) };
-    } catch {
+    try { return readData(DATA_FILE); } catch (error) {
+      if (error.code !== "ENOENT") {
+        setAside = true;
+        console.error("companion data:", error.message);
+      }
+    }
+    // Damaged (or gone): the copy from the save before.
+    try { return readData(DATA_FILE + ".bak"); } catch {
       return { sessions: [], unlocks: [], hunts: {}, games: {}, summaryShown: null, weeklyShown: null, settings: {} };
     }
   }
@@ -133,6 +155,13 @@ function createCompanion(options = {}) {
       data.sessions = data.sessions.filter((s) => (s.end ?? s.start) > cutoff);
       data.unlocks = data.unlocks.filter((u) => u.time > cutoff);
       fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+      if (setAside) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        if (fs.existsSync(DATA_FILE)) fs.renameSync(DATA_FILE, path.join(path.dirname(DATA_FILE), `companion-data-old-${stamp}.json`));
+        setAside = false;   // (couldn't be moved: it threw, and nothing is saved over it)
+      } else if (fs.existsSync(DATA_FILE)) {
+        fs.copyFileSync(DATA_FILE, DATA_FILE + ".bak");
+      }
       fs.writeFileSync(DATA_FILE + ".tmp", JSON.stringify(data));
       fs.renameSync(DATA_FILE + ".tmp", DATA_FILE);
     } catch (error) { console.error("companion data:", error.message); }
@@ -153,7 +182,7 @@ function createCompanion(options = {}) {
   }
 
   /* --- Who we are ---------------------------------------------------------------- */
-  const identities = options.identities ?? readIdentities();
+  let identities = options.identities ?? readIdentities();
   let identity = options.identity !== undefined ? options.identity : pickIdentity();
 
   function pickIdentity() {
@@ -167,12 +196,13 @@ function createCompanion(options = {}) {
   let settingsWin = null;
   let appid = null;        // the game the last refresh was about
   let prevUnlocked = null; // Set of unlocked achievement ids at the last look (null: first look)
-  let session = null;      // { appid, name, start } while a game runs
+  let session = null;      // { appid, name, start } while a game runs (end: once it was seen to have closed)
   let lastList = null;     // the current game's achievements, kept for instant re-renders
   let lastGame = null;
   let lastHidden = null;   // Map of achievement id → hidden flag
   let lastDefs = null;     // Map of achievement id → /game definition (icons)
   let lastView = null;     // the last game view sent, re-sent when a setting changes it
+  let profileFor = null;   // whose list of games the helper was last asked to renew, and for which game
   let puzzleKey = null;    // salt:expires of the daily puzzle already solved this run
   let viewMode = "game";   // "game" | "hunts" | "history" — what the window shows
   const gameCache = new Map();   // appid → /game answer (static per game)
@@ -180,7 +210,7 @@ function createCompanion(options = {}) {
   /* --- The helper -------------------------------------------------------------- */
   async function rawGet(pathname, params = {}) {
     const response = await fetch(`${HELPER}${pathname}?${new URLSearchParams(params)}`,
-      { headers: { Origin: ORIGIN, "User-Agent": UA } });
+      { headers: { Origin: ORIGIN, "User-Agent": UA }, signal: AbortSignal.timeout(ASK_MS) });
     const data = await response.json().catch(() => null);
     return { status: response.status, data };
   }
@@ -210,9 +240,9 @@ function createCompanion(options = {}) {
   }
 
   /* --- Toasters: quiet hours sit in front of every toast ------------------------- */
-  function quietActive() {
+  const quietActive = () => quietAt(now().getHours());
+  function quietAt(h) {
     if (!getSetting("quietHours", true)) return false;
-    const h = now().getHours();
     const from = getSetting("quietFrom", QUIET_FROM);
     const to = getSetting("quietTo", QUIET_TO);
     if (from === to) return false;   // same hour at both ends: no quiet window
@@ -252,7 +282,7 @@ function createCompanion(options = {}) {
   function endSession() {
     if (!session) return false;
     data.sessions.push({ appid: session.appid, name: session.name,
-      start: session.start, end: now().getTime() });
+      start: session.start, end: session.end ?? now().getTime() });
     session = null;
     return true;
   }
@@ -266,10 +296,10 @@ function createCompanion(options = {}) {
     // The game closed (or changed): say what the session brought. Not on quit — stop()
     // flushes the session silently — and not for blinks under a minute.
     if (ended && !options.isQuitting?.()) {
-      const ms = now().getTime() - ended.start;
+      const ms = (ended.end ?? now().getTime()) - ended.start;
       if (ms >= 60000) {
         const got = data.unlocks.filter((u) => u.appid === ended.appid &&
-          u.time >= ended.start && u.time <= now().getTime()).length;
+          u.time >= ended.start - EARLY_MS && u.time <= now().getTime()).length;
         toast("Cheevio companion", `${ended.name}: ${fmtDuration(ms)} played` +
           (got ? ` · ${got} achievement${got === 1 ? "" : "s"} unlocked` : ""));
       }
@@ -303,10 +333,20 @@ function createCompanion(options = {}) {
     return mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h ${mins % 60}m`;
   };
 
-  /** One quiet toast per evening: what today brought. */
+  /** The hour the summaries come at: the chosen one, or when that falls in the quiet hours, the last one before them. */
+  function summaryHour() {
+    const chosen = getSetting("summaryHour", SUMMARY_HOUR);
+    for (let back = 0; back < 24; back++) {
+      const h = (chosen - back + 24) % 24;
+      if (!quietAt(h)) return h;
+    }
+    return chosen;
+  }
+
+  /** One quiet toast per evening: what today brought. (In the quiet hours it isn't shown, so not marked as shown.) */
   function maybeSummary() {
     const t = now();
-    if (t.getHours() < getSetting("summaryHour", SUMMARY_HOUR)) return;
+    if (quietActive() || t.getHours() < summaryHour()) return;
     const today = t.toDateString();
     if (data.summaryShown === today) return;
     const played = playedTodayMs(null);
@@ -326,7 +366,7 @@ function createCompanion(options = {}) {
   /** One quiet toast per Sunday evening: the last 7 days. */
   function maybeWeekly() {
     const t = now();
-    if (t.getDay() !== 0 || t.getHours() < getSetting("summaryHour", SUMMARY_HOUR)) return;
+    if (quietActive() || t.getDay() !== 0 || t.getHours() < summaryHour()) return;
     const today = t.toDateString();
     if (data.weeklyShown === today) return;
     const from = t.getTime() - 7 * 24 * 3600 * 1000;
@@ -368,7 +408,7 @@ function createCompanion(options = {}) {
     if (lastList && lastGame && Number(forAppid) === lastGame.appid) send(buildReadyView());
   }
 
-  /* --- The Steam file watch: refresh the moment Steam writes ---------------------- */
+  /* --- The Steam file watch: look the moment Steam notes an unlock ------------------- */
   let watcher = null;
   let watchKey = null;
   let watchTimer = null;
@@ -380,17 +420,15 @@ function createCompanion(options = {}) {
     watchKey = key;
     if (watcher) { watcher.close(); watcher = null; }
     if (!key) return;
-    const folder = path.join(steamRoot, "userdata", String(identity.accountid), String(game.appid));
+    const wanted = statsFile(identity.accountid, game.appid).toLowerCase();
     try {
-      if (!fs.existsSync(folder)) return;   // e.g. WoT: achievements live on the game's own servers
-      watcher = fs.watch(folder, { recursive: true }, () => {
+      watcher = fs.watch(statsDir(steamRoot), (event, file) => {
+        if (file && String(file).toLowerCase() !== wanted) return;   // another game's or account's
         clearTimeout(watchTimer);
-        watchTimer = setTimeout(() => {
-          console.log("[companion] steam files changed — refreshing");
-          refresh();
-        }, 8000);   // debounce: Steam writes in bursts
+        watchTimer = setTimeout(lookLocally, 1000);   // debounce: Steam writes in bursts
       });
-    } catch { watcher = null; }
+      watcher.on("error", () => { watcher?.close(); watcher = null; watchKey = null; });   // (tried again at the next look)
+    } catch { watcher = null; watchKey = null; }   // no such folder (yet): the 5-minute looks do
   }
 
   /* --- The view ------------------------------------------------------------------ */
@@ -483,12 +521,121 @@ function createCompanion(options = {}) {
       note: entries.length ? null : "No unlocks recorded yet." };
   }
 
-  async function refresh() {
+  /** The unlocks Steam itself has noted on this PC, added to a list from the helper (which can be behind). */
+  function withLocal(list, who, forAppid) {
+    const local = readLocalUnlocks(steamRoot, who.accountid, forAppid);
+    if (!local?.size) return list;
+    return list.map((a) => (!a.achieved && local.has(a.id) ? { ...a, achieved: true, time: local.get(a.id) } : a));
+  }
+
+  /**
+   * What a look found: new unlocks get a toast that names them, and a record for the summaries. New is what
+   * wasn't there at the last look; at the first look of a game, only what Steam dates to this session. One
+   * dated before the session is old news (the helper was behind), whenever it turns up.
+   */
+  function takeIn(game, list) {
+    const who = identity.steamid;
+    const start = session?.appid === game.appid ? session.start : now().getTime();
+    const at = (a) => (Number(a.time) || 0) * 1000;
+    const fresh = list.filter((a) => a.achieved && !prevUnlocked?.has(a.id)
+      && (prevUnlocked ? !at(a) || at(a) >= start - EARLY_MS : at(a) >= start)
+      && !data.unlocks.some((u) => u.appid === game.appid && u.id === a.id && (u.steamid ?? who) === who));
+    if (fresh.length) {
+      const names = fresh.slice(0, 3).map((a) =>
+        (lastHidden.get(a.id) ? "Hidden achievement" : a.name) +
+        (a.percent != null ? ` (${a.percent}%)` : ""));
+      toast("Cheevio companion", names.join(", ") +
+        (fresh.length > 3 ? ` and ${fresh.length - 3} more` : "") + ` — ${game.name}`);
+      chime();
+      for (const a of fresh) {
+        data.unlocks.push({ appid: game.appid, id: a.id, name: a.name, game: game.name, steamid: who,
+          percent: a.percent ?? null, time: at(a) || now().getTime() });
+      }
+      saveData();
+    }
+    // (Added to, never taken from: an older answer after a newer one mustn't make anything new again.)
+    prevUnlocked = new Set([...(prevUnlocked ?? []), ...list.filter((a) => a.achieved).map((a) => a.id)]);
+    lastList = list;
+    lastGame = game;
+  }
+
+  /** Steam's file changed: its unlocks on top of what's shown, at once and without the helper. */
+  function lookLocally() {
+    const game = getGame();
+    if (!game || !identity || !lastList || lastGame?.appid !== game.appid) { refresh(); return; }
+    takeIn(game, withLocal(lastList, identity, game.appid));
+    send(buildReadyView());
+  }
+
+  /** Ask the helper about one game, and take it in. false: things changed while asking, nothing taken in. */
+  async function askAbout(game, stillWanted) {
+    const who = identity;
+    // The helper looks at a game again only once its list of this player's games says it was played since:
+    // that list is made anew by /profile (kept a while there; opening your own again is free).
+    if (profileFor !== `${who.steamid}:${game.appid}:${session?.end ? "end" : "start"}`) {
+      profileFor = `${who.steamid}:${game.appid}:${session?.end ? "end" : "start"}`;
+      await helperGet("/profile", { profile: who.steamid }).catch(() => {});
+    }
+    const [progress, defs] = await Promise.all([
+      helperGet("/progress", { steamid: who.steamid, appids: String(game.appid) }),
+      gameCache.has(game.appid) ? gameCache.get(game.appid)
+        : helperGet("/game", { appid: String(game.appid) }).then((d) => { gameCache.set(game.appid, d); return d; }),
+    ]);
+    if (identity !== who || !stillWanted()) return false;
+    const known = defs.achievements ?? [];
+    let list = (progress.games ?? []).find((g) => Number(g.appid) === game.appid)?.achievements;
+    // No answer for this game, or an empty one though it has achievements (private, or Steam failed): that says
+    // nothing about what's unlocked. Steam's own files can still tell; else it's an error, not "none unlocked".
+    if (!list || (!list.length && known.length)) {
+      if (!known.length || !readLocalUnlocks(steamRoot, who.accountid, game.appid)) throw new Error("nodata");
+      list = lastList && lastGame?.appid === game.appid ? lastList
+        : known.map((a) => ({ id: a.id, name: a.name, percent: a.percent ?? null, achieved: false, time: 0 }));
+    }
+    // (What this run already saw unlocked stays so, if the helper's answer is behind.)
+    const before = lastGame?.appid === game.appid ? new Map((lastList ?? []).map((a) => [a.id, a])) : new Map();
+    list = list.map((a) => (!a.achieved && before.get(a.id)?.achieved ? { ...a, achieved: true, time: before.get(a.id).time } : a));
+    lastHidden = new Map(known.map((a) => [a.id, Boolean(a.hidden)]));
+    lastDefs = new Map(known.map((a) => [a.id, a]));
+    takeIn(game, withLocal(list, who, game.appid));
+    return true;
+  }
+
+  // One look at a time: asked again meanwhile, it looks once more after.
+  let looking = null;
+  let lookAgain = false;
+  function refresh() {
+    lookAgain = true;
+    looking ??= (async () => {
+      try { while (lookAgain) { lookAgain = false; await look(); } }
+      catch (error) { console.error("companion:", error.message); }
+      finally { looking = null; }
+    })();
+    return looking;
+  }
+
+  async function look() {
+    // Steam installed, or signed in to, since the start.
+    if (!identity && !options.identities && options.identity === undefined) {
+      steamRoot = options.steamRoot ?? steamPath();
+      identities = readIdentities();
+      identity = pickIdentity();
+    }
+    // The game closed (or changed): one last look at it, for what was unlocked right before.
+    if (session && session.appid !== (getGame()?.appid ?? null)) {
+      const ended = session;
+      ended.end ??= now().getTime();
+      if (identity && !options.isQuitting?.()) {
+        const game = { appid: ended.appid, name: ended.name };
+        if (lastList && lastGame?.appid === game.appid) takeIn(game, withLocal(lastList, identity, game.appid));
+        await askAbout(game, () => session === ended).catch(() => {});
+      }
+      if (session !== ended) return;   // (quit meanwhile: already saved)
+    }
     trackSession();
     ensureWatch();
     const game = getGame();
     if (!game || !identity) {
-      appid = null; prevUnlocked = null; lastList = null; lastGame = null;
+      appid = null; prevUnlocked = null; lastList = null; lastGame = null; profileFor = null;
       send({ state: "idle", persona: identity?.persona ?? null,
         note: identity ? "No game running." : "Steam was not found on this PC." });
       maybeSummary();
@@ -498,49 +645,26 @@ function createCompanion(options = {}) {
     if (game.appid !== appid) {
       appid = game.appid; prevUnlocked = null; lastList = null; lastGame = null;
     }
-    send({ state: "loading", persona: identity.persona, gameName: game.name });
+    // (Only before there's something to show: a later look changes the numbers in place.)
+    if (!lastList) send({ state: "loading", persona: identity.persona, gameName: game.name });
 
+    const who = identity;
+    const stillWanted = () => identity === who && getGame()?.appid === game.appid;
     try {
-      const [progress, defs] = await Promise.all([
-        helperGet("/progress", { steamid: identity.steamid, appids: String(game.appid) }),
-        gameCache.has(game.appid) ? gameCache.get(game.appid)
-          : helperGet("/game", { appid: String(game.appid) }).then((d) => { gameCache.set(game.appid, d); return d; }),
-      ]);
-      if (getGame()?.appid !== game.appid) return;   // the game changed while asking
-
-      const mine = (progress.games ?? []).find((g) => Number(g.appid) === game.appid);
-      const list = mine?.achievements ?? [];
-      const hidden = new Map((defs.achievements ?? []).map((a) => [a.id, Boolean(a.hidden)]));
-      const unlockedIds = new Set(list.filter((a) => a.achieved).map((a) => a.id));
-
-      // New unlocks since the last look → a toast that names them, and a record for the
-      // summaries. The first look after a start only sets the baseline: no old history.
-      if (prevUnlocked !== null) {
-        const fresh = list.filter((a) => a.achieved && !prevUnlocked.has(a.id));
-        if (fresh.length) {
-          const names = fresh.slice(0, 3).map((a) =>
-            (hidden.get(a.id) ? "Hidden achievement" : a.name) +
-            (a.percent != null ? ` (${a.percent}%)` : ""));
-          toast("Cheevio companion", names.join(", ") +
-            (fresh.length > 3 ? ` and ${fresh.length - 3} more` : "") + ` — ${game.name}`);
-          chime();
-          for (const a of fresh) {
-            data.unlocks.push({ appid: game.appid, id: a.id, name: a.name, game: game.name,
-              percent: a.percent ?? null, time: now().getTime() });
-          }
-          saveData();
-        }
-      }
-      prevUnlocked = unlockedIds;
-      lastList = list; lastGame = game; lastHidden = hidden;
-      lastDefs = new Map((defs.achievements ?? []).map((a) => [a.id, a]));
+      if (!(await askAbout(game, stillWanted))) { lookAgain = true; return; }
       send(buildReadyView());
       maybeSummary();
       maybeWeekly();
     } catch (error) {
-      if (getGame()?.appid !== game.appid) return;
+      if (!stillWanted()) { lookAgain = true; return; }
+      if (lastList) {   // what's known stays, with Steam's own latest
+        takeIn(game, withLocal(lastList, identity, game.appid));
+        send(buildReadyView());
+        return;
+      }
       const note = error.message === "human" ? "Open cheevio.sylent.eu once to pass the human check."
         : error.message === "busy" ? "The helper is busy — trying again later."
+        : error.message === "nodata" ? "Couldn't get your achievements for this game. Trying again in a few minutes."
         : "Couldn't reach the helper. Check your connection.";
       send({ state: "error", persona: identity.persona, gameName: game.name, note });
     }
@@ -562,7 +686,7 @@ function createCompanion(options = {}) {
     identity = found;
     viewMode = "game";   // back to the game view for the new account
     data.settings.steamid = found.steamid;
-    prevUnlocked = null; lastList = null; lastGame = null;   // fresh baseline for the new account
+    prevUnlocked = null; lastList = null; lastGame = null; profileFor = null;   // fresh baseline for the new account
     saveData();
     refresh();
   });
@@ -599,8 +723,18 @@ function createCompanion(options = {}) {
       sound: getSetting("sound", false),
       size: getSetting("size", "medium"),
       // Only the packaged exe can offer this (in dev it would point at Electron).
-      startWithWindows: app.isPackaged ? app.getLoginItemSettings().openAtLogin : null,
+      startWithWindows: app.isPackaged ? app.getLoginItemSettings({ path: EXE }).openAtLogin : null,
     };
+  }
+  // Start with Windows, after an update: Windows still has the old exe's path, so it gets this one's.
+  // (Turned off in Windows itself meanwhile: left off.)
+  function moveLoginItem() {
+    const old = data.settings.loginPath;
+    if (!app.isPackaged || !old || old === EXE) return;
+    const was = app.getLoginItemSettings({ path: old });
+    if (was.openAtLogin) app.setLoginItemSettings({ openAtLogin: true, path: EXE, enabled: was.executableWillLaunchAtLogin });
+    data.settings.loginPath = was.openAtLogin ? EXE : null;
+    saveData();
   }
   function pushSettings() {
     if (settingsWin && !settingsWin.isDestroyed()) {
@@ -641,8 +775,9 @@ function createCompanion(options = {}) {
   ipcMain.on("settings:set", (event, { key, value } = {}) => {
     if (key === "startWithWindows") {
       if (app.isPackaged) {
-        app.setLoginItemSettings({ openAtLogin: Boolean(value),
-          path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath });
+        app.setLoginItemSettings({ openAtLogin: Boolean(value), path: EXE });
+        data.settings.loginPath = value ? EXE : null;
+        saveData();
       }
     } else if (["quietHours", "quietFrom", "quietTo", "summaryHour", "showOnStart", "clickThrough", "autoFade",
       "fadeLevel", "miniMode", "sound", "size"].includes(key)) {
@@ -743,19 +878,24 @@ function createCompanion(options = {}) {
     return win;
   }
 
+  /** On screen without taking the keyboard from the game (that can minimize a full-screen one). */
+  function reveal(w) {
+    w.showInactive();
+    w.moveTop();
+    clearInterval(fadeTimer);
+    w.setOpacity(1);   // an explicit show stays solid until the mouse leaves once
+  }
+
   function start() {
     const w = ensureWindow();
-    if (getSetting("showOnStart", false)) { w.show(); w.setOpacity(1); }   // default: straight to the tray
+    moveLoginItem();
+    if (getSetting("showOnStart", false)) reveal(w);   // default: straight to the tray
     setInterval(refresh, POLL_MS);
     refresh();
   }
 
   function show() {
-    const w = ensureWindow();
-    w.show();
-    w.focus();
-    clearInterval(fadeTimer);
-    w.setOpacity(1);   // an explicit show stays solid until the mouse leaves once
+    reveal(ensureWindow());
     refresh();
   }
 
@@ -768,14 +908,12 @@ function createCompanion(options = {}) {
     if (getSetting("clickThrough", false)) {
       // The way back from click-through: make the window interactive and show it.
       setSetting("clickThrough", false);
-      w.show(); w.focus(); clearInterval(fadeTimer); w.setOpacity(1); refresh();
+      reveal(w);
+      refresh();
       return;
     }
     if (w.isVisible()) { w.hide(); return; }
-    w.show();
-    w.focus();
-    clearInterval(fadeTimer);
-    w.setOpacity(1);
+    reveal(w);
     refresh();
   }
 

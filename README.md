@@ -7,26 +7,37 @@ in your browser; this app is only the companion.
 ## Run it
 
 ```
+npm install
 npm start
 ```
 
-(The launcher clears `ELECTRON_RUN_AS_NODE`, which is set on this machine and would make
-Electron behave as plain Node. `CHEEVIO_USERDATA` overrides the profile folder, so a dev
-run can sit side by side with the packaged app.)
+`npm test` runs the tests. `npm run dist` builds the installer into
+`src-tauri/target/release/bundle/nsis/`. It installs for the current user, without admin rights. It
+is not code-signed, so Windows SmartScreen may warn: "More info" → "Run anyway".
 
-## The exe
+Built with Tauri 2: a Rust program, with its windows drawn by the WebView2 that comes with Windows.
+The build tools (Rust, and MinGW as the linker) live in one folder of their own,
+`%LOCALAPPDATA%\cheevio-build`, which `build.cmd` finds; nothing else on the PC was changed for
+them. With Rust installed the usual way instead, `build.cmd` just uses that.
 
-```
-npm run dist
-```
+## Where things are
 
-Builds `dist/Cheevio 0.8.1.exe` — a portable exe: double-click it, no install, nothing to
-set up. It unpacks itself to a temp folder on first run. It is not code-signed, so Windows
-SmartScreen may warn on first run: "More info" → "Run anyway".
+- `src-tauri/src/core.rs`: what it all means — sessions, unlocks, summaries, stars, settings, the
+  views. No windows, network or Steam files in it, so `tests.rs` can test all of it.
+- `src-tauri/src/steam.rs`: Steam's own files (who is signed in, installed games, unlocks) and which
+  game is running.
+- `src-tauri/src/helper.rs`: questions to Cheevio's helper, and its daily puzzle.
+- `src-tauri/src/main.rs`: the desktop side — windows, tray, hotkey, toasts, Start with Windows.
+- `ui/`: the three windows, and `bridge.js`, their messages to and from the app.
+- `CHEEVIO_USERDATA` (another data folder, side by side with the real app) and `CHEEVIO_STEAM_DIR`
+  (another Steam folder) are for testing.
+
+The Electron version before this one is still here (`main.js`, `companion.js` and the other files in
+this folder; `npm run old:start`) until this one is proven with a real Steam.
 
 ## What it does
 
-- **Companion window** (companion.js, with `companion.html` and `preload-companion.js`):
+- **Companion window** (`ui/companion.html`):
   frameless and transparent, rounded corners with a thin border, held at the highest
   top-most level Windows allows (`screen-saver`), so it stays visible over games. Every
   color is the website's own design token (cheevio/css/styles.css): panel `#070707`,
@@ -38,11 +49,11 @@ SmartScreen may warn on first run: "More info" → "Run anyway".
   the next locked achievements with their real icons and hunt stars. The font is Geom,
   same as the website (Google Fonts). It knows you from your
   Steam files (`config/loginusers.vdf`), watches the running game, and asks Cheevio's
-  helper about that one game — every 5 minutes while playing, and immediately when Steam
-  writes to the game's own folder (a file watch; the helper's cached answers can still
-  delay what shows). It solves the helper's daily proof-of-work puzzle itself, again
+  helper about that one game — every 5 minutes while playing. New unlocks come from Steam's
+  own files on the PC (steam.rs: `<Steam>/appcache/stats`, watched while a game runs),
+  because the helper keeps its answers and could miss them until long after. It solves the helper's daily proof-of-work puzzle itself, again
   each day when a new puzzle appears.
-- **Settings panel** (settings.html, with `preload-settings.js`): one small window with
+- **Settings panel** (`ui/settings.html`): one small window with
   every setting — quiet hours with a chosen from/until clock, summary time, show at
   start, click-through, auto-fade + see-through
   level, mini bar, sound, window size (site-style segmented pills), Start with Windows
@@ -62,8 +73,8 @@ SmartScreen may warn on first run: "More info" → "Run anyway".
   or banner moves the window.
 - **Unlock toasts** name each new achievement with its rarity ("Engineer (0.4%) — Team
   Fortress 2"), and every unlock is recorded in `companion-data.json` (profile folder).
-  **Sound on unlock** (default off): a short two-tone chime, generated
-  once as `chime.wav` in the profile folder and played via PowerShell's SoundPlayer.
+  **Sound on unlock** (default off): a short two-tone chime, made by
+  the app itself.
 - **Session toast**: when a game closes (or changes), a toast says what the session
   brought — "Team Fortress 2: 1h 20m played · 2 achievements unlocked". Sessions under
   a minute stay quiet; quitting the app flushes the session without a toast.
@@ -78,7 +89,8 @@ SmartScreen may warn on first run: "More info" → "Run anyway".
   (up to 30) with game, date and rarity color, from the local record — no helper
   needed. A refresh never yanks you out of these list views.
 - **Daily summary**: one quiet toast on the first look after the chosen hour
-  (default 9 pm, set in the settings panel) — time played, unlocks,
+  (default 9 pm, set in the settings panel; an hour inside the quiet hours: the last one
+  before them) — time played, unlocks,
   rarest find. **Weekly report**: the same on Sunday evenings, over the last 7 days.
 - **Quiet hours** (default 23:00–8:00; both ends choosable in the settings panel):
   toasts are suppressed; unlocks are still
@@ -91,25 +103,25 @@ SmartScreen may warn on first run: "More info" → "Run anyway".
   hunt, without opening the window.
 - **Account picker**: when several Steam users exist on the PC, a dropdown in the window
   header switches whose achievements are shown (choice remembered).
-- **Now hunting**: main.js reads Steam's libraries (registry → `libraryfolders.vdf` →
-  `appmanifest_*.acf`) and polls the running processes every 15 s; when the running game
-  changes, the companion refreshes.
+- **Now hunting**: the app reads Steam's libraries (registry → `libraryfolders.vdf` →
+  `appmanifest_*.acf`) and looks at the running programs every 5 s; when the running game
+  changes, the companion refreshes. The games are read again every 2 minutes, tools such as
+  Wallpaper Engine are left out (steam.rs: `TOOLS`), and of several the one started last counts.
 - **Tray icon** (bottom right): click to show/hide the companion, right-click for the
   menu (Show companion, Open cheevio.sylent.eu, Settings…, Quit). The menu is a small
-  Cheevio-styled window (menu.js, menu.html) in the site's colors — the native Windows
+  Cheevio-styled window (`ui/menu.html`) in the site's colors — the native Windows
   menu cannot be styled — positioned at the tray icon; clicking elsewhere or Escape
   dismisses it.
   Closing the window hides it to the tray; the app keeps running.
-- **Global hotkey** `Ctrl+Shift+C`: flips the companion over your game and back (and is
+- **Global hotkey** `Ctrl+Alt+Shift+C`: flips the companion over your game and back (and is
   the way out of click-through mode).
-- **Start with Windows**: settings panel checkbox (packaged exe only); the login item
-  points at the original portable exe, not the temp unpack.
-- **Auto-update**: checks GitHub (`APP_REPO` in main.js) on start and every 6 h; a newer
-  release is downloaded next to the original exe and a toast offers to quit and restart
-  into it (dev runs, or a failed download, fall back to opening the download page).
-- **One profile folder** (`%APPDATA%/Cheevio`, overridable with `CHEEVIO_USERDATA`): the
-  portable exe unpacks to a new temp folder every run, so without this each run would
-  start with a fresh profile and several copies could run at once.
+- **Start with Windows**: a switch in the settings panel.
+- **Update notice**: checks GitHub (`REPO` in main.rs) on start and every 6 h; a newer release
+  gets one toast, and a click opens the download page.
+- **One data folder** (`%APPDATA%/Cheevio`), the same as the Electron version's: stars, history
+  and settings carry over.
+- **Little memory while hidden**: a window hidden for a minute is taken down, and made again
+  when it's wanted.
 
 ## Notes
 
@@ -119,7 +131,9 @@ SmartScreen may warn on first run: "More info" → "Run anyway".
   "Open cheevio.sylent.eu once".
 - Games without Steam achievements (or with everything already unlocked) show no
   "next locked" list — e.g. World of Tanks has 60 Steam achievements, all unlocked.
-- The Steam file watch needs the game's folder under `userdata/<accountid>/<appid>`;
-  games that never write there (like WoT) are tracked by the 5-minute polling alone.
+- `companion-data.json` has a copy from the save before (`.bak`), used when the file is
+  damaged; the damaged one is kept as `companion-data-old-<time>.json`.
+- Steam's own files are read only; when they're missing or odd, the 5-minute looks at the
+  helper do alone.
 - Always-on-top may not show over games running in exclusive fullscreen; a normal app
   cannot draw inside a game like Steam's overlay does.

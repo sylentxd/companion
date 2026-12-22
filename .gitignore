@@ -2,3 +2,5 @@ node_modules/
 *.log
 README.md
 dist/
+src-tauri/target/
+src-tauri/gen/

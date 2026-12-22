@@ -1,0 +1,474 @@
+//! Cheevio companion: a small Windows app that lives in the tray and shows the achievements you have left
+//! in the game you are running. This file is the desktop side: windows, tray, hotkey, toasts, and the
+//! threads that watch Steam and ask the helper. What it all means is core.rs's; Steam's files are steam.rs's.
+//!
+//! One engine thread owns the Core and takes one message at a time. Everything else only sends it messages,
+//! so nothing ever waits for it (the main thread least of all: the windows need it free).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod core;
+mod helper;
+mod steam;
+#[cfg(test)]
+mod tests;
+
+use crate::core::{Answer, AskError, Core, Def, Host, Job, Settings};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+const SITE: &str = "https://cheevio.sylent.eu/";
+const ID: &str = "eu.sylent.cheevio";
+const HOTKEY: &str = "ctrl+alt+shift+c"; // (not Ctrl+Shift+C: many programs copy with it)
+const REPO: &str = "sylentxd/cheevio-app"; // where new versions are released
+const LOOK_EVERY: Duration = Duration::from_secs(5 * 60); // gentle: the helper's Steam allowance is shared
+const PROGRAMS_EVERY: u64 = 5;    // seconds between looks at which game runs
+const GAMES_EVERY: u64 = 120;     // seconds between readings of the installed games
+const KEPT_HIDDEN: Duration = Duration::from_secs(60); // a hidden window is ready at once this long, then its memory is freed
+
+enum Msg {
+    Tick, Game(Option<steam::Game>), Local,
+    Answer(u64, Result<Answer, AskError>), Defs(u32, Vec<Def>),
+    Page { window: String, action: String, value: Value },
+    Toggle, Show, Menu, Moved, Hide(&'static str), Quit,
+}
+
+type Bus = Sender<Msg>;
+
+// --- The windows ------------------------------------------------------------------------------------
+
+/// A window's size: (width, height, least height).
+fn companion_size(settings: &Settings) -> (f64, f64, f64) {
+    let (w, h) = match settings.size() { "small" => (300.0, 440.0), "large" => (400.0, 640.0), _ => (340.0, 520.0) };
+    if settings.flag("miniMode") { (w, 74.0, 64.0) } else { (w, h, 200.0) }
+}
+
+/// A screen's usable part, as Windows scales it: x, y, width, height.
+fn work_area(monitor: &tauri::Monitor) -> [f64; 4] {
+    let (area, scale) = (monitor.work_area(), monitor.scale_factor());
+    [area.position.x as f64 / scale, area.position.y as f64 / scale, area.size.width as f64 / scale, area.size.height as f64 / scale]
+}
+fn keep_inside([x, y, w, h]: [f64; 4], at: (f64, f64), size: (f64, f64)) -> (f64, f64) {
+    (at.0.min(x + w - size.0).max(x), at.1.min(y + h - size.1).max(y))
+}
+
+/// On screen without taking the keyboard from the game (that can minimize a full-screen one), or off it.
+fn put_on_screen(window: &WebviewWindow, on: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let Ok(hwnd) = window.hwnd() else { return };
+    // SAFETY: a live window's handle; both calls only change how it's shown.
+    unsafe {
+        ShowWindow(hwnd.0 as _, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        if on { SetWindowPos(hwnd.0 as _, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+    }
+}
+
+struct Desk {
+    app: AppHandle,
+    bus: Bus,
+    hidden_at: HashMap<&'static str, Instant>, // windows that are hidden, and since when
+    wanted: bool,                 // the companion is to be shown (once its page is ready)
+    ready: bool,                  // its page is
+    moved_at: Option<Instant>,
+}
+
+impl Desk {
+    fn window(&self, label: &str) -> Option<WebviewWindow> { self.app.get_webview_window(label) }
+
+    fn build(&self, label: &'static str, title: &str, size: (f64, f64), at: (f64, f64)) -> Option<WebviewWindow> {
+        let mut builder = WebviewWindowBuilder::new(&self.app, label, WebviewUrl::App(format!("{label}.html").into()))
+            .title(title).inner_size(size.0, size.1).position(at.0, at.1).decorations(false).transparent(true).shadow(false)
+            .always_on_top(true).resizable(false).maximizable(false).visible(false).focused(false).skip_taskbar(label == "menu");
+        if let Some(dir) = std::env::var_os("CHEEVIO_USERDATA") { builder = builder.data_directory(PathBuf::from(dir).join("webview")); }
+        let window = builder.build().map_err(|error| eprintln!("{label}: {error}")).ok()?;
+        let bus = self.bus.clone();
+        window.on_window_event(move |event| match event {
+            WindowEvent::CloseRequested { api, .. } => { api.prevent_close(); let _ = bus.send(Msg::Hide(label)); }
+            WindowEvent::Focused(false) if label == "menu" => { let _ = bus.send(Msg::Hide(label)); }
+            WindowEvent::Moved(_) if label == "companion" => { let _ = bus.send(Msg::Moved); }
+            _ => {}
+        });
+        Some(window)
+    }
+
+    fn shown(&self) -> bool { self.wanted }
+
+    /// Show the companion (made first when there is none; it then appears once its page is drawn).
+    fn reveal(&mut self, settings: &Settings) {
+        self.wanted = true;
+        self.hidden_at.remove("companion");
+        if let Some(window) = self.window("companion") {
+            if self.ready { let _ = window.emit("reveal", ()); put_on_screen(&window, true); }
+            return;
+        }
+        self.ready = false;
+        let (w, h, _) = companion_size(settings);
+        let screens = self.app.available_monitors().unwrap_or_default();
+        let main = self.app.primary_monitor().ok().flatten();
+        let at = match settings.pos() {
+            // Where it was left, kept on a screen that's there.
+            Some(pos) => {
+                let on = screens.iter().find(|m| { let [x, y, sw, sh] = work_area(m); pos.0 + w / 2.0 >= x && pos.0 + w / 2.0 < x + sw && pos.1 >= y - 1.0 && pos.1 < y + sh });
+                on.or(main.as_ref()).map_or(pos, |m| keep_inside(work_area(m), pos, (w, h)))
+            }
+            None => main.as_ref().map_or((16.0, 16.0), |m| { let [x, y, sw, _] = work_area(m); (x + sw - w - 16.0, y + 16.0) }),
+        };
+        if let Some(window) = self.build("companion", TITLE, (w, h), at) {
+            let _ = window.set_ignore_cursor_events(settings.flag("clickThrough"));
+        }
+    }
+
+    fn hide(&mut self, label: &'static str) {
+        if label == "companion" { self.wanted = false; }
+        if let Some(window) = self.window(label) {
+            if label == "settings" { let _ = window.destroy(); return; }
+            put_on_screen(&window, false);
+            self.hidden_at.insert(label, Instant::now());
+        }
+    }
+
+    fn open_settings(&mut self) {
+        if let Some(window) = self.window("settings") { let _ = window.set_focus(); return; }
+        let on = self.window("companion").and_then(|w| w.current_monitor().ok().flatten()).or(self.app.primary_monitor().ok().flatten());
+        let [x, y, w, h] = on.as_ref().map_or([0.0, 0.0, 1280.0, 720.0], work_area);
+        self.build("settings", "Cheevio settings", (360.0, 420.0), (x + (w - 360.0) / 2.0, y + (h - 420.0) / 2.0));
+    }
+
+    /// The tray menu, at the cursor (which is on the icon): toward the middle of the screen, and upward if there's room.
+    fn open_menu(&mut self) {
+        const SIZE: (f64, f64) = (280.0, 200.0);
+        let Ok(cursor) = self.app.cursor_position() else { return };
+        let Some(monitor) = self.app.monitor_from_point(cursor.x, cursor.y).ok().flatten() else { return };
+        let (scale, area) = (monitor.scale_factor(), work_area(&monitor));
+        let (x, y) = (cursor.x / scale, cursor.y / scale);
+        let left = if x < area[0] + area[2] / 2.0 { x } else { x - SIZE.0 };
+        let top = if y - SIZE.1 - 4.0 < area[1] { y + 24.0 } else { y - SIZE.1 - 4.0 };
+        let at = keep_inside(area, (left, top), SIZE);
+        self.hidden_at.remove("menu");
+        match self.window("menu") {
+            Some(window) => { let _ = window.set_position(LogicalPosition::new(at.0, at.1)); put_on_screen(&window, true); let _ = window.set_focus(); }
+            None => { self.build("menu", "Cheevio menu", SIZE, at); }
+        }
+    }
+
+    /// A window hidden for a while is taken down, which frees its memory.
+    fn tidy(&mut self) {
+        let old: Vec<&'static str> = self.hidden_at.iter().filter(|(_, at)| at.elapsed() > KEPT_HIDDEN).map(|(label, _)| *label).collect();
+        for label in old {
+            self.hidden_at.remove(label);
+            if label == "companion" { self.ready = false; }
+            if let Some(window) = self.window(label) { let _ = window.destroy(); }
+        }
+    }
+}
+
+const TITLE: &str = "Cheevio companion";
+
+impl Host for Desk {
+    fn now(&self) -> chrono::DateTime<chrono::Local> { chrono::Local::now() }
+    fn toast(&mut self, title: &str, body: &str) { toast(title, body, None); }
+    fn chime(&mut self) { std::thread::spawn(chime); }
+    fn ask(&mut self, job: Job) {
+        let bus = self.bus.clone();
+        std::thread::spawn(move || { let _ = bus.send(Msg::Answer(job.id, helper::look(&job))); });
+    }
+    fn ask_defs(&mut self, appid: u32) {
+        let bus = self.bus.clone();
+        std::thread::spawn(move || if let Ok(defs) = helper::defs(appid) { let _ = bus.send(Msg::Defs(appid, defs)); });
+    }
+    fn view(&mut self, view: Value) { let _ = self.app.emit_to("companion", "update", view); }
+    fn status(&mut self, text: &str) {
+        let short: String = text.chars().take(120).collect(); // (as much as Windows shows)
+        if let Some(tray) = self.app.tray_by_id("tray") { let _ = tray.set_tooltip(Some(short)); }
+    }
+    fn settings_changed(&mut self, key: &str, settings: &Settings) {
+        if let Some(window) = self.window("companion") {
+            if matches!(key, "size" | "miniMode") {
+                let (w, h, _) = companion_size(settings);
+                let _ = window.set_size(LogicalSize::new(w, h));
+            }
+            if key == "clickThrough" { let _ = window.set_ignore_cursor_events(settings.flag("clickThrough")); }
+            if !self.shown() { put_on_screen(&window, false); } // (changing a hidden window can bring it out)
+        }
+        let mut panel = settings.panel();
+        panel["startWithWindows"] = json!(startup::is_on());
+        let _ = self.app.emit_to("settings", "update", panel);
+    }
+    fn identities(&self) -> Vec<steam::Identity> { steam::root().map_or(vec![], |root| steam::identities(&root)) }
+    fn local_unlocks(&self, accountid: &str, appid: u32) -> Option<HashMap<String, i64>> { steam::local_unlocks(&steam::root()?, accountid, appid) }
+}
+
+// --- Windows itself: toasts, the chime, links, starting at sign-in ----------------------------------
+
+/// A Windows toast; `link`: what a click on it opens.
+fn toast(title: &str, body: &str, link: Option<String>) {
+    use tauri_winrt_notification::Toast;
+    let shown = Toast::new(ID).title(title).text1(body)
+        .on_activated(move |_| { if let Some(link) = &link { open_link(link); } Ok(()) }).show();
+    if let Err(error) = shown { eprintln!("toast: {error}"); }
+}
+
+/// Windows shows toasts only of apps it knows by name: this one's name and icon, for this user.
+fn introduce(folder: &std::path::Path) {
+    let icon = folder.join("icon.png");
+    let _ = std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&icon, include_bytes!("../icons/icon.png")));
+    let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    if let Ok((key, _)) = user.create_subkey(format!("Software\\Classes\\AppUserModelId\\{ID}")) {
+        let _ = key.set_value("DisplayName", &"Cheevio");
+        let _ = key.set_value("IconUri", &icon.to_string_lossy().into_owned());
+    }
+}
+
+/// The unlock sound: E6, then B6, softly in and out.
+fn chime() {
+    use windows_sys::Win32::Media::Audio::*;
+    const RATE: usize = 22050;
+    let mut samples: Vec<u8> = Vec::new();
+    for (freq, ms) in [(1318.5f64, 110), (1975.5, 230)] {
+        let n = RATE * ms / 1000;
+        for i in 0..n {
+            let (i, left, rate) = (i as f64, (n - i) as f64, RATE as f64);
+            let loud = (i / (rate * 0.01)).min(1.0) * (left / (rate * 0.04)).min(1.0) * 0.4;
+            let value = (std::f64::consts::TAU * freq * i / rate).sin() * loud;
+            samples.extend(((value * 32767.0) as i16).to_le_bytes());
+        }
+    }
+    let mut wav: Vec<u8> = Vec::with_capacity(44 + samples.len());
+    wav.extend(b"RIFF"); wav.extend((36 + samples.len() as u32).to_le_bytes()); wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes()); wav.extend(1u16.to_le_bytes()); wav.extend(1u16.to_le_bytes());
+    wav.extend((RATE as u32).to_le_bytes()); wav.extend((RATE as u32 * 2).to_le_bytes()); wav.extend(2u16.to_le_bytes()); wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data"); wav.extend((samples.len() as u32).to_le_bytes()); wav.extend(samples);
+    // SAFETY: a whole wav in memory, which outlives the call (SND_SYNC: it returns once played).
+    unsafe { PlaySoundW(wav.as_ptr() as _, std::ptr::null_mut(), SND_MEMORY | SND_SYNC | SND_NODEFAULT); }
+}
+
+/// Open one of the web pages this app links to, in the default browser.
+fn open_link(url: &str) {
+    if !url.starts_with(SITE) && !url.starts_with(&format!("https://github.com/{REPO}/")) { return; }
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, url) = (wide("open"), wide(url));
+    // SAFETY: both strings end in 0 and outlive the call.
+    unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(),
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+    }
+}
+
+/// Start with Windows: this user's Run list. (The app before this one used the same entry.)
+mod startup {
+    use winreg::{enums::*, RegKey};
+    const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const NAME: &str = "Cheevio";
+
+    fn mine() -> Option<String> { Some(format!("\"{}\"", std::env::current_exe().ok()?.display())) }
+    fn entry() -> Option<String> { RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN).ok()?.get_value(NAME).ok() }
+    /// Turned off in Windows' own list (Task Manager)?
+    fn blocked() -> bool {
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!("{}\\StartupApproved\\Run", RUN.trim_end_matches("\\Run").replace("CurrentVersion", "CurrentVersion\\Explorer")))
+            .and_then(|key| key.get_raw_value(NAME)).is_ok_and(|value| value.bytes.first().is_some_and(|b| b & 1 == 1))
+    }
+    /// None while developing: it would start the build folder's exe.
+    pub fn is_on() -> Option<bool> { (!cfg!(debug_assertions)).then(|| entry().is_some() && entry() == mine() && !blocked()) }
+
+    pub fn set(on: bool) {
+        if cfg!(debug_assertions) { return; }
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok((run, _)) = user.create_subkey(RUN) else { return };
+        if !on { let _ = run.delete_value(NAME); return; }
+        if let Some(mine) = mine() { let _ = run.set_value(NAME, &mine); }
+        if let Ok(list) = user.open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run", KEY_WRITE) { let _ = list.delete_value(NAME); }
+    }
+
+    /// Windows still starts an older exe of this app (`old`: the path that one kept): this one instead.
+    pub fn take_over(old: Option<&str>) -> bool {
+        let Some(old) = old.filter(|_| !cfg!(debug_assertions)) else { return false };
+        if !entry().is_some_and(|entry| entry.trim_matches('"').eq_ignore_ascii_case(old)) || entry() == mine() { return false; }
+        if let (Ok((run, _)), Some(mine)) = (RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN), mine()) { return run.set_value(NAME, &mine).is_ok(); }
+        false
+    }
+}
+
+// --- The threads --------------------------------------------------------------------------------------
+
+/// Watches which game runs, and Steam's file about it; and is the engine's clock (a Tick a second).
+fn watch(bus: Bus, account: std::sync::Arc<std::sync::Mutex<Option<String>>>) {
+    let mut installed = Vec::new();
+    let mut game: Option<steam::Game> = None;
+    let mut noted = None; // Steam's file for this game: which one, and when it was written
+    for second in 0u64.. {
+        let root = steam::root();
+        if second % GAMES_EVERY == 0 { installed = root.as_deref().map_or(vec![], steam::installed); }
+        if second % PROGRAMS_EVERY == 0 {
+            let now = if installed.is_empty() { None } else { steam::find_running(&installed, &steam::programs()) };
+            if now != game { game = now; let _ = bus.send(Msg::Game(game.clone())); }
+        }
+        let who = account.lock().ok().and_then(|who| who.clone());
+        let file = root.zip(who).zip(game.as_ref()).map(|((root, who), game)| steam::stats_file(&root, &who, game.appid));
+        let now = file.map(|file| { let at = std::fs::metadata(&file).and_then(|m| m.modified()).ok(); (file, at) });
+        if now != noted {
+            let same = matches!((&now, &noted), (Some((a, _)), Some((b, _))) if a == b);
+            noted = now;
+            if same { let _ = bus.send(Msg::Local); }
+        }
+        if bus.send(Msg::Tick).is_err() { return; }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// A newer version on GitHub: said once, with its page a click away.
+fn watch_updates() {
+    let newer = |tag: &str| {
+        let parts = |v: &str| v.trim_start_matches(['v', 'V']).split('.').map(|n| n.parse().unwrap_or(0)).collect::<Vec<u32>>();
+        parts(tag) > parts(env!("CARGO_PKG_VERSION"))
+    };
+    let mut said = String::new();
+    loop {
+        let answer = helper::agent().get(format!("https://api.github.com/repos/{REPO}/releases/latest")).call()
+            .ok().filter(|r| r.status().is_success()).and_then(|mut r| r.body_mut().read_json::<Value>().ok());
+        if let Some(tag) = answer.as_ref().and_then(|a| a["tag_name"].as_str()).filter(|tag| newer(tag) && *tag != said) {
+            toast("Cheevio app update", &format!("Version {tag} is out. Click to open the download page."), Some(format!("https://github.com/{REPO}/releases/latest")));
+            said = tag.to_string();
+        }
+        std::thread::sleep(Duration::from_secs(6 * 3600));
+    }
+}
+
+fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
+    introduce(&folder);
+    let account = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let desk = Desk { app: app.clone(), bus: bus.clone(), hidden_at: HashMap::new(), wanted: false, ready: false, moved_at: None };
+    let mut core = Core::new(desk, folder.join("companion-data.json"));
+    if startup::take_over(core.settings().login_path()) {
+        let exe = std::env::current_exe().map(|exe| exe.display().to_string()).unwrap_or_default();
+        core.set_setting("loginPath", json!(exe));
+    }
+    if core.settings().flag("showOnStart") { let settings = core.settings().clone(); core.host.reveal(&settings); }
+    core.refresh();
+    { let (bus, account) = (bus.clone(), account.clone()); std::thread::spawn(move || watch(bus, account)); }
+    let mut looked = Instant::now();
+
+    for msg in inbox {
+        match msg {
+            Msg::Tick => {
+                if looked.elapsed() >= LOOK_EVERY { looked = Instant::now(); core.refresh(); }
+                core.host.tidy();
+                // Where it was dragged, once it has stopped moving.
+                if core.host.moved_at.is_some_and(|at| at.elapsed() > Duration::from_millis(800)) {
+                    core.host.moved_at = None;
+                    let place = core.host.window("companion").filter(|_| core.host.shown()).and_then(|w| Some(w.outer_position().ok()?.to_logical::<f64>(w.scale_factor().ok()?)));
+                    if let Some(at) = place { core.moved(at.x.round(), at.y.round()); }
+                }
+            }
+            Msg::Game(game) => { looked = Instant::now(); core.game_changed(game); }
+            Msg::Local => core.local_changed(),
+            Msg::Answer(id, outcome) => core.answered(id, outcome),
+            Msg::Defs(appid, defs) => core.defs_came(appid, defs),
+            Msg::Moved => core.host.moved_at = Some(Instant::now()),
+            Msg::Hide(label) => core.host.hide(label),
+            Msg::Menu => core.host.open_menu(),
+            Msg::Show => show(&mut core),
+            Msg::Toggle => {
+                if core.settings().flag("clickThrough") {
+                    core.set_setting("clickThrough", json!(false)); // the way back from click-through
+                    show(&mut core);
+                } else if core.host.shown() { core.host.hide("companion"); } else { show(&mut core); }
+            }
+            Msg::Quit => { core.stop(); app.exit(0); return; }
+            Msg::Page { window, action, value } => page(&mut core, &window, &action, value, &bus),
+        }
+        if let Ok(mut who) = account.lock() { *who = core.accountid(); }
+    }
+}
+
+fn show(core: &mut Core<Desk>) {
+    let settings = core.settings().clone();
+    core.host.reveal(&settings);
+    core.refresh();
+}
+
+/// Something done in one of the windows (ui/bridge.js).
+fn page(core: &mut Core<Desk>, window: &str, action: &str, value: Value, bus: &Bus) {
+    match (window, action) {
+        ("companion", "ready") => {
+            core.redraw();
+            core.host.ready = true;
+            if core.host.shown() { let settings = core.settings().clone(); core.host.reveal(&settings); }
+        }
+        ("settings", "ready") => {
+            let settings = core.settings().clone();
+            core.host.settings_changed("", &settings);
+            if let Some(window) = core.host.window("settings") { let _ = window.show(); let _ = window.set_focus(); }
+        }
+        ("menu", "ready") => if let Some(window) = core.host.window("menu") { put_on_screen(&window, true); let _ = window.set_focus(); },
+        ("companion", "open") => open_link(value.as_str().unwrap_or("")),
+        ("companion", "hunt") => {
+            let appid = value["appid"].as_u64().or(value["appid"].as_str().and_then(|id| id.parse().ok())).and_then(|id| u32::try_from(id).ok());
+            if let (Some(appid), Some(id)) = (appid, value["id"].as_str()) { core.toggle_hunt(appid, id); }
+        }
+        ("companion", "identity") => core.set_identity(value.as_str().unwrap_or("")),
+        ("companion", "view") => core.set_view(value.as_str().unwrap_or("")),
+        ("companion", "hide") => core.host.hide("companion"),
+        ("companion", "settings") => core.host.open_settings(),
+        ("settings", "set") if value["key"] == "startWithWindows" => {
+            let on = value["value"] == true;
+            startup::set(on);
+            let exe = std::env::current_exe().map(|exe| exe.display().to_string()).ok();
+            core.set_setting("loginPath", json!(exe.filter(|_| on)));
+        }
+        ("settings", "set") if value["key"] != "loginPath" => core.set_setting(value["key"].as_str().unwrap_or(""), value["value"].clone()),
+        ("settings", "close") => core.host.hide("settings"),
+        ("menu", action) => {
+            core.host.hide("menu");
+            match action {
+                "show" => show(core), "site" => open_link(SITE), "settings" => core.host.open_settings(),
+                "quit" => { let _ = bus.send(Msg::Quit); } _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tauri::command]
+fn page_action(window: WebviewWindow, bus: tauri::State<Bus>, action: String, value: Value) {
+    if action == "drag" { let _ = window.start_dragging(); return; }
+    let _ = bus.send(Msg::Page { window: window.label().to_string(), action, value });
+}
+
+fn main() {
+    let (bus, inbox) = channel::<Msg>();
+    let own_folder = std::env::var_os("CHEEVIO_USERDATA").map(PathBuf::from); // (for a test run beside the real one)
+    let mut builder = tauri::Builder::default();
+    if own_folder.is_none() {
+        let bus = bus.clone();
+        builder = builder.plugin(tauri_plugin_single_instance::init(move |_, _, _| { let _ = bus.send(Msg::Show); }));
+    }
+    builder.plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(bus.clone())
+        .invoke_handler(tauri::generate_handler![page_action])
+        .setup(move |app| {
+            let keys = bus.clone();
+            // (Taken by another program: the tray still does it all.)
+            if let Err(error) = app.global_shortcut().on_shortcut(HOTKEY, move |_, _, event| {
+                if event.state() == ShortcutState::Pressed { let _ = keys.send(Msg::Toggle); }
+            }) { eprintln!("hotkey: {error}"); }
+            let clicks = bus.clone();
+            TrayIconBuilder::with_id("tray").icon(tauri::include_image!("icons/icon.png")).tooltip(TITLE)
+                .on_tray_icon_event(move |_, event| if let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, .. } = event {
+                    let _ = clicks.send(if button == MouseButton::Left { Msg::Toggle } else { Msg::Menu });
+                }).build(app)?;
+            // The same folder as the app before this one: its stars, history and settings are kept.
+            let folder = match own_folder { Some(folder) => folder, None => app.path().data_dir()?.join("Cheevio") };
+            let handle = app.handle().clone();
+            std::thread::spawn(move || engine(handle, bus, inbox, folder));
+            std::thread::spawn(watch_updates);
+            Ok(())
+        })
+        .build(tauri::generate_context!()).expect("Cheevio couldn't start")
+        // No window open: the tray keeps the app alive.
+        .run(|_, event| if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event { api.prevent_exit(); });
+}

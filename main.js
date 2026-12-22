@@ -12,7 +12,7 @@ const fs = require("fs");
 const { execFile, execFileSync, spawn } = require("child_process");
 
 const SITE = "https://cheevio.sylent.eu/";
-const HOTKEY = "CommandOrControl+Shift+C";
+const HOTKEY = "CommandOrControl+Alt+Shift+C";   // (not Ctrl+Shift+C: many programs copy with it)
 
 app.setAppUserModelId("Cheevio");   // Windows: toasts show under this name
 // One profile folder for every run. The portable exe unpacks to a new temp folder each time;
@@ -31,13 +31,31 @@ let quitting = false;
 // --- Now hunting: which game Steam is running ------------------------------------------------------
 // Steam's libraries (registry → libraryfolders.vdf → appmanifest_*.acf) give appid → install
 // folder; the running processes' paths say which install folder is alive. Polled every 15 s;
-// on every change the companion refreshes (companion.js: refresh).
-let huntingApps = null;   // [{ appid, name, dir }] once read
+// on every change the companion refreshes (companion.js: refresh). The list is read again every
+// two minutes, so a game installed meanwhile is seen too.
+const APPS_AGAIN_MS = 2 * 60 * 1000;
+let huntingApps = [];     // [{ appid, name, dir }] as last read
+let huntingAppsAt = 0;    // when that was
+let polling = false;      // a look is under way (a slow one mustn't pile up)
 let huntingNow = null;     // { appid, name } or null
+
+// Tools sold on Steam that run beside games (Steam calls them games too): never the game you're playing.
+const TOOLS = new Set([
+  228980,    // Steamworks Common Redistributables
+  431960,    // Wallpaper Engine
+  250820,    // SteamVR
+  629520,    // Soundpad
+  993090,    // Lossless Scaling
+  388080,    // Borderless Gaming
+  1905180,   // OBS Studio
+  227260,    // DisplayFusion
+  365670,    // Blender
+  223850,    // 3DMark
+]);
 
 function readSteamApps() {
   try {
-    const reg = execFileSync("reg", ["query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath"], { encoding: "utf8", timeout: 5000 });
+    const reg = execFileSync("reg", ["query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath"], { encoding: "utf8", timeout: 5000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     const line = reg.split(/\r?\n/).find((l) => l.includes("SteamPath"));
     const steamPath = line?.split("REG_SZ")[1]?.trim();
     if (!steamPath) return [];
@@ -56,7 +74,7 @@ function readSteamApps() {
           const appid = Number(acf.match(/"appid"\s+"(\d+)"/)?.[1]);
           const name = acf.match(/"name"\s+"([^"]+)"/)?.[1];
           const dir = acf.match(/"installdir"\s+"([^"]+)"/)?.[1];
-          if (appid && name && dir) {
+          if (appid && name && dir && !TOOLS.has(appid)) {
             apps.push({ appid, name, dir: path.join(lib, "steamapps", "common", dir).toLowerCase() });
           }
         } catch { /* one bad manifest among many */ }
@@ -66,19 +84,40 @@ function readSteamApps() {
   } catch { return []; }
 }
 
-function pollHunting() {
-  if (!huntingApps) {
-    huntingApps = readSteamApps();
-    console.log(`[hunting] watching ${huntingApps.length} Steam games`);
+/** The game among the running programs ([{ path, start }]): with several, the one started last. */
+function findRunning(apps, running) {
+  let best = null;
+  for (const item of apps) {
+    const mine = running.filter((p) => p.path.startsWith(item.dir + "\\"));
+    if (!mine.length) continue;
+    const start = Math.min(...mine.map((p) => p.start));   // its first program: when the game was started
+    if (!best || start > best.start) best = { appid: item.appid, name: item.name, start };
   }
-  if (!huntingApps.length) return;
-  execFile("powershell.exe", ["-NoProfile", "-Command",
-    "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -ExpandProperty Path"],
-    { timeout: 15000 }, (error, stdout) => {
+  return best && { appid: best.appid, name: best.name };
+}
+
+// Every running program as "<start time> <path>", in UTF-8 (folder names with accents).
+const LIST_PROGRAMS = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+  + "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path } | ForEach-Object { "
+  + "$t = 0; try { $t = $_.StartTime.ToFileTimeUtc() } catch {}; \"$t $($_.Path)\" }";
+
+function pollHunting() {
+  if (polling) return;
+  if (Date.now() - huntingAppsAt > APPS_AGAIN_MS) {
+    const before = huntingApps.length;
+    huntingApps = readSteamApps();
+    if (!huntingAppsAt || huntingApps.length !== before) console.log(`[hunting] watching ${huntingApps.length} Steam games`);
+    huntingAppsAt = Date.now();
+  }
+  if (!huntingApps.length && !huntingNow) return;
+  polling = true;
+  execFile("powershell.exe", ["-NoProfile", "-Command", LIST_PROGRAMS],
+    { timeout: 15000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+      polling = false;
       if (error) return;
-      const paths = String(stdout).split(/\r?\n/).map((p) => p.trim().toLowerCase()).filter(Boolean);
-      const found = huntingApps.find((a) => paths.some((p) => p.startsWith(a.dir + "\\")));
-      const now = found ? { appid: found.appid, name: found.name } : null;
+      const running = String(stdout).split(/\r?\n/).map((line) => line.trim().match(/^(\d+) (.+)$/)).filter(Boolean)
+        .map((m) => ({ start: Number(m[1]), path: m[2].toLowerCase() }));
+      const now = findRunning(huntingApps, running);
       if (JSON.stringify(now) !== JSON.stringify(huntingNow)) {
         huntingNow = now;
         console.log("[hunting]", now ? now.name : "no game running");
@@ -178,7 +217,7 @@ app.whenReady().then(() => {
   setInterval(checkUpdate, 6 * 3600 * 1000);
 
   // The global hotkey: flip the companion over your game and back.
-  globalShortcut.register(HOTKEY, () => companion?.toggle());
+  if (!globalShortcut.register(HOTKEY, () => companion?.toggle())) console.log("[hotkey] taken by another program:", HOTKEY);
 });
 
 app.on("before-quit", () => { quitting = true; companion?.stop(); });

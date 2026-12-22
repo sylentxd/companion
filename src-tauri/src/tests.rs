@@ -1,0 +1,167 @@
+use crate::core::*;
+use crate::steam::{self, *};
+use chrono::{DateTime, Local, TimeZone};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+const HK: u32 = 367520;
+fn at(day: u32, h: u32, m: u32) -> DateTime<Local> { Local.with_ymd_and_hms(2026, 12, day, h, m, 0).unwrap() }
+
+struct Fake { now: DateTime<Local>, toasts: Vec<String>, chimes: usize, jobs: Vec<Job>, defs: Vec<u32>, view: Value, states: Vec<String>, local: HashMap<String, HashMap<String, i64>> }
+impl Host for Fake {
+    fn now(&self) -> DateTime<Local> { self.now }
+    fn toast(&mut self, _: &str, body: &str) { self.toasts.push(body.into()); }
+    fn chime(&mut self) { self.chimes += 1; }
+    fn ask(&mut self, job: Job) { self.jobs.push(job); }
+    fn ask_defs(&mut self, appid: u32) { self.defs.push(appid); }
+    fn view(&mut self, view: Value) { self.states.push(view["state"].as_str().unwrap().into()); self.view = view; }
+    fn status(&mut self, _: &str) {}
+    fn settings_changed(&mut self, _: &str, _: &Settings) {}
+    fn identities(&self) -> Vec<Identity> {
+        ["1", "2"].map(|n| Identity { steamid: format!("7656119800000000{n}"), accountid: n.into(), persona: format!("P{n}"), stamp: 0 }).into()
+    }
+    fn local_unlocks(&self, accountid: &str, _: u32) -> Option<HashMap<String, i64>> { self.local.get(accountid).cloned() }
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join("cheevio-tests").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+fn fake() -> Fake { Fake { now: at(22, 15, 0), toasts: vec![], chimes: 0, jobs: vec![], defs: vec![], view: Value::Null, states: vec![], local: HashMap::new() } }
+fn core(name: &str) -> Core<Fake> { Core::new(fake(), folder(name).join("companion-data.json")) }
+fn game() -> Option<Game> { Some(Game { appid: HK, name: "Hollow Knight".into() }) }
+fn defs() -> Vec<Def> { (0..63).map(|i| Def { id: format!("A{i}"), name: format!("Ach {i}"), percent: Some(90.0 - i as f64), hidden: i == 60, icon: None }).collect() }
+fn list(n: usize) -> Option<Vec<Ach>> {
+    Some((0..63).map(|i| Ach { id: format!("A{i}"), name: format!("Ach {i}"), percent: Some(90.0 - i as f64), achieved: i < n, time: if i < n { 1_600_000_000 } else { 0 } }).collect())
+}
+fn answer(c: &mut Core<Fake>, list: Option<Vec<Ach>>) { let id = c.host.jobs.last().unwrap().id; c.answered(id, Ok(Answer { list, defs: Some(defs()) })); }
+fn local(n: usize, new: DateTime<Local>) -> HashMap<String, i64> {
+    (0..n).map(|i| (format!("A{i}"), if i < 21 { 1_600_000_000 } else { new.timestamp() })).collect()
+}
+fn shown(c: &Core<Fake>) -> String { format!("{} of {}", c.host.view["unlocked"], c.host.view["total"]) }
+fn history(c: &mut Core<Fake>) -> usize { c.set_view("history"); let n = c.host.view["entries"].as_array().unwrap().len(); c.set_view("game"); n }
+
+#[test] fn failed_answers_make_no_false_unlocks() {
+    let mut c = core("failed"); c.game_changed(game());
+    answer(&mut c, None); assert_eq!(c.host.view["state"], "error");
+    c.refresh(); answer(&mut c, Some(vec![])); assert_eq!(c.host.view["state"], "error");
+    c.refresh(); answer(&mut c, list(21)); assert_eq!(shown(&c), "21 of 63");
+    assert!(c.host.toasts.is_empty()); assert_eq!(history(&mut c), 0);
+}
+
+#[test] fn unlocks_come_from_steam_at_once_and_only_once() {
+    let mut c = core("local"); c.game_changed(game()); answer(&mut c, list(21));
+    c.host.now = at(22, 15, 20); c.host.local.insert("1".into(), local(22, at(22, 15, 19)));
+    let asked = c.host.jobs.len(); c.local_changed();
+    assert_eq!((c.host.toasts.clone(), c.host.jobs.len()), (vec!["Ach 21 (69%) — Hollow Knight".to_string()], asked));
+    assert_eq!(shown(&c), "22 of 63");
+    c.host.states.clear(); c.refresh(); answer(&mut c, list(21)); // the helper is behind
+    assert_eq!((shown(&c).as_str(), c.host.toasts.len()), ("22 of 63", 1));
+    assert!(!c.host.states.contains(&"loading".into())); // no flash
+    c.refresh(); let id = c.host.jobs.last().unwrap().id; c.answered(id, Err(AskError::Net));
+    assert_eq!(shown(&c), "22 of 63"); // the list stays when the helper is down
+    c.host.local.clear(); c.refresh(); answer(&mut c, list(23)); // an old one the helper only now knows: no news
+    assert_eq!((shown(&c).as_str(), c.host.toasts.len()), ("23 of 63", 1));
+}
+
+#[test] fn first_look_counts_only_this_session() {
+    let mut c = core("first"); c.host.local.insert("1".into(), local(22, at(22, 15, 1)));
+    c.game_changed(game()); c.host.now = at(22, 15, 5); answer(&mut c, list(21));
+    assert_eq!(c.host.toasts.len(), 1); // unlocked before the first answer came
+    let mut c = core("first2"); c.host.local.insert("1".into(), local(22, at(22, 14, 0)));
+    c.game_changed(game()); answer(&mut c, list(21)); assert!(c.host.toasts.is_empty());
+    let mut c = core("first3"); c.host.local.insert("1".into(), local(22, at(22, 14, 0)));
+    c.game_changed(game()); answer(&mut c, None); assert_eq!(shown(&c), "22 of 63"); // Steam's files alone will do
+}
+
+#[test] fn switching_accounts_mixes_nothing() {
+    let mut c = core("accounts"); c.game_changed(game()); answer(&mut c, list(5)); c.refresh();
+    let old = c.host.jobs.last().unwrap().id;
+    c.set_identity("76561198000000002"); let new = c.host.jobs.last().unwrap().id;
+    c.answered(old, Ok(Answer { list: list(5), defs: None })); assert_eq!(c.host.view["state"], "loading");
+    c.answered(new, Ok(Answer { list: list(40), defs: None })); assert_eq!(shown(&c), "40 of 63");
+    c.refresh(); answer(&mut c, list(40)); assert!(c.host.toasts.is_empty()); assert_eq!(history(&mut c), 0);
+}
+
+#[test] fn the_last_unlock_before_closing_is_kept() {
+    let mut c = core("closing"); c.game_changed(game()); answer(&mut c, list(21));
+    c.host.now = at(22, 16, 0); c.host.local.insert("1".into(), local(22, at(22, 15, 59)));
+    c.game_changed(None); c.host.now = at(22, 16, 1); c.refresh(); // (a refresh meanwhile changes nothing)
+    assert_eq!(c.host.jobs.len(), 2); assert!(c.host.jobs[1].renew);
+    answer(&mut c, list(21));
+    assert_eq!(c.host.toasts, ["Ach 21 (69%) — Hollow Knight", "Hollow Knight: 1h 0m played · 1 achievement unlocked"]);
+    assert_eq!(c.host.view["state"], "idle"); assert_eq!(history(&mut c), 1);
+    // From one game straight to another.
+    let mut c = core("closing2"); c.game_changed(game()); answer(&mut c, list(21)); c.host.now = at(22, 15, 30);
+    c.game_changed(Some(Game { appid: 5, name: "Five".into() })); answer(&mut c, list(21)); assert_eq!(c.host.jobs.last().unwrap().game.appid, 5);
+    answer(&mut c, list(9)); assert_eq!((shown(&c).as_str(), c.host.toasts.len()), ("9 of 63", 1));
+}
+
+#[test] fn summaries_keep_out_of_the_quiet_hours() {
+    let mut c = core("summary"); c.set_setting("summaryHour", json!(23)); c.game_changed(game()); answer(&mut c, list(21));
+    c.host.now = at(22, 23, 10); c.refresh(); answer(&mut c, list(21)); assert!(c.host.toasts.is_empty());
+    c.host.now = at(22, 22, 10); c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.toasts, ["Today: 7h 10m played"]);
+    c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.toasts.len(), 1);
+    c.host.now = at(27, 22, 0); c.refresh(); answer(&mut c, list(21)); assert!(c.host.toasts.last().unwrap().starts_with("This week: "), "{:?}", c.host.toasts);
+}
+
+#[test] fn stars_settings_and_sound() {
+    let mut c = core("stars"); c.game_changed(game()); answer(&mut c, list(21)); assert_eq!(c.host.view["next"][0]["id"], "A62");
+    c.toggle_hunt(HK, "A30"); assert_eq!((c.host.view["next"][0]["id"].clone(), c.host.view["next"][0]["hunted"].clone()), (json!("A30"), json!(true)));
+    assert_eq!(c.host.view["next"][3]["name"], "Hidden achievement");
+    c.set_view("hunts"); assert_eq!(c.host.view["groups"][0]["items"][0]["name"], "Ach 30");
+    c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.view["state"], "hunts"); // not pulled out of the list
+    c.toggle_hunt(HK, "A30"); assert!(c.host.view["note"].is_string()); c.set_view("game");
+    c.set_setting("sound", json!(true)); c.host.local.insert("1".into(), local(22, at(22, 15, 1))); c.local_changed(); assert_eq!(c.host.chimes, 1);
+    c.set_setting("quietFrom", json!(99)); c.set_setting("nonsense", json!(1)); assert_eq!(c.settings().panel()["quietFrom"], 23);
+    c.set_setting("clickThrough", json!(true)); assert_eq!(c.host.view["fade"], 1.0);
+}
+
+#[test] fn a_damaged_file_loses_nothing() {
+    let file = folder("damaged").join("companion-data.json");
+    // As the app before this one wrote it.
+    std::fs::write(&file, format!(r#"{{"sessions":[{{"appid":1,"name":"x","start":{0},"end":{0}}}],"unlocks":[{{"appid":{HK},"id":"A1","name":"Ach 1","game":"HK","percent":4,"time":{0}}}],"hunts":{{"{HK}":["A50"]}},"games":{{}},"summaryShown":null,"weeklyShown":null,"settings":{{"pos":[10,20],"size":"small"}}}}"#, at(22, 14, 0).timestamp_millis())).unwrap();
+    let mut c = Core::new(fake(), file.clone()); assert_eq!((c.settings().pos(), c.settings().size()), (Some((10.0, 20.0)), "small")); assert_eq!(history(&mut c), 1);
+    c.set_setting("sound", json!(true)); std::fs::write(&file, "{broken").unwrap();
+    let mut c = Core::new(fake(), file.clone()); c.set_setting("sound", json!(false)); assert_eq!(history(&mut c), 1);
+    let aside = |f: &PathBuf| std::fs::read_dir(f.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("-old-")).count();
+    assert_eq!(aside(&file), 1); let c = Core::new(fake(), file.clone()); drop(c);
+    std::fs::write(&file, "null").unwrap(); std::fs::write(file.with_file_name("companion-data.json.bak"), "x").unwrap();
+    let mut c = Core::new(fake(), file.clone()); c.host.now = at(22, 15, 1); c.set_setting("sound", json!(false)); assert_eq!(aside(&file), 2);
+}
+
+fn kv(value: &Value) -> Vec<u8> {
+    let mut out = vec![];
+    for (k, v) in value.as_object().unwrap() {
+        let mut item = |kind: u8, body: Vec<u8>| { out.push(kind); out.extend(k.bytes()); out.push(0); out.extend(body); };
+        match v { Value::Object(_) => item(0, kv(v)), Value::String(s) => item(1, [s.as_bytes(), &[0]].concat()), v => item(2, (v.as_i64().unwrap() as i32).to_le_bytes().to_vec()) }
+    }
+    out.push(8); out
+}
+
+#[test] fn reads_steams_own_files() {
+    let root = folder("steam"); let stats = root.join("appcache/stats"); std::fs::create_dir_all(&stats).unwrap(); std::fs::create_dir_all(root.join("config")).unwrap();
+    let lib = root.join("More games"); for dir in [&root, &lib] { std::fs::create_dir_all(dir.join("steamapps")).unwrap(); }
+    std::fs::write(stats.join("UserGameStatsSchema_5.bin"), kv(&json!({ "5": { "stats": { "1": { "type": "4", "bits": { "0": { "name": "ONE", "bit": 0 }, "31": { "name": "LAST", "bit": 31 }, "2": { "name": "NOT", "bit": 2 } } }, "9": { "type": "1" } } } }))).unwrap();
+    std::fs::write(stats.join("UserGameStats_7_5.bin"), kv(&json!({ "cache": { "crc": 1, "1": { "data": 0x8000_0001u32 as i32, "AchievementTimes": { "0": 1_700_000_000 } } } }))).unwrap();
+    assert_eq!(local_unlocks(&root, "7", 5), Some(HashMap::from([("ONE".into(), 1_700_000_000), ("LAST".into(), 0)])));
+    std::fs::write(stats.join("UserGameStats_7_5.bin"), b"\0junk").unwrap(); assert_eq!(local_unlocks(&root, "7", 5), None);
+    std::fs::write(root.join("config/loginusers.vdf"), "\"users\"\n{\n\t\"76561198000000001\"\n\t{\n\t\t\"PersonaName\"\t\t\"A \\\"q\\\" {x}\"\n\t\t\"Timestamp\"\t\t\"5\"\n\t}\n\t\"76561198000000002\"\n\t{\n\t\t\"PersonaName\"\t\t\"Newer\"\n\t\t\"Timestamp\"\t\t\"9\"\n\t}\n}\n").unwrap();
+    let who = identities(&root); assert_eq!((who[0].persona.as_str(), who[1].persona.as_str(), who[1].accountid.as_str()), ("Newer", "A \"q\" {x}", "39734273"));
+    std::fs::write(root.join("steamapps/libraryfolders.vdf"), format!("\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" }} }}", lib.to_string_lossy().replace('\\', "\\\\"))).unwrap();
+    let acf = |id: u32, dir: &str| format!("\"AppState\" {{ \"appid\" \"{id}\" \"name\" \"Game {id}\" \"installdir\" \"{dir}\" }}");
+    std::fs::write(root.join("steamapps/appmanifest_5.acf"), acf(5, "Fivé")).unwrap(); std::fs::write(lib.join("steamapps/appmanifest_6.acf"), acf(6, "Six")).unwrap(); std::fs::write(lib.join("steamapps/appmanifest_431960.acf"), acf(431960, "wallpaper_engine")).unwrap();
+    let games = installed(&root); assert_eq!(games.len(), 2);
+    let run = |dir: &str, start| Program { path: format!("{dir}\\bin\\x.exe"), start };
+    assert_eq!(find_running(&games, &[run(&games[0].dir, 5), run(&games[0].dir, 99), run(&games[1].dir, 50)]).unwrap().appid, games[1].game.appid);
+    assert!(find_running(&games, &[Program { path: format!("{}2\\x.exe", games[1].dir), start: 1 }]).is_none());
+    let me = std::env::current_exe().unwrap().to_string_lossy().to_lowercase(); assert!(steam::programs().iter().any(|p| p.path == me && p.start > 0));
+}
+
+#[test] fn puzzle() { let n = crate::helper::solve_puzzle("salt", 12); use sha2::Digest; let h = sha2::Sha256::digest(format!("salt{n}")); assert!(h[0] == 0 && h[1] < 16); }
+
+/// The real helper: run by hand (cargo test -- --ignored).
+#[test] #[ignore] fn the_real_helper_answers() { assert_eq!(crate::helper::defs(HK).unwrap().len(), 63); }
