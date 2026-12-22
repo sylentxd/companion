@@ -93,7 +93,7 @@ struct Data {
     changed_at: i64, // when the hunts, goals or notes last changed (ms): the newer copy wins a sync
     account: Option<Account>, // the Cheevio account they sync with
     focus_since: BTreeMap<String, i64>, // when each game's goal was set (ms): the focus timer counts play since
-    feats: Vec<String>, // the app's cheevos on Cheevio it saw: "called-it", "silent-night", "do-not-disturb" (kept with the hunts)
+    feats: Vec<String>, // the app's cheevos on Cheevio it saw: "called-it", "silent-night", "do-not-disturb", "overtime" (kept with the hunts)
     settings: Settings,
 }
 
@@ -718,6 +718,7 @@ impl<H: Host> Core<H> {
         if same { return; }
         if let Some(ended) = self.end_session() {
             let played = ended.end.unwrap_or(ended.start) - ended.start;
+            if played >= 3 * 3600 * 1000 { self.earn("overtime"); } // 3 hours in one go: Overtime, on Cheevio
             if played >= 60000 { // (not for blinks under a minute)
                 let count = self.data.unlocks.iter().filter(|u| u.appid == ended.appid && u.time >= ended.start - EARLY_MS).count();
                 let got = if count > 0 { format!(" · {} unlocked", plural(count, "achievement")) } else { String::new() };

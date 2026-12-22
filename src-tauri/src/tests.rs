@@ -122,9 +122,12 @@ fn history(c: &mut Core<Fake>) -> usize { c.set_view("history"); let n = c.host.
     c.set_setting("quietFrom", json!(23)); assert!(!feats(&c).as_array().unwrap().contains(&json!("do-not-disturb"))); // the usual hours: not yet
     c.set_setting("quietFrom", json!(22)); assert!(feats(&c).as_array().unwrap().contains(&json!("do-not-disturb")));
     // Seen on another PC: kept here too.
-    let at = c.host.synced.last().unwrap()["at"].as_i64().unwrap();
-    c.sync_came(Some(json!({ "hunts": {}, "goals": {}, "notes": {}, "feats": ["sync-or-swim", "other"], "at": at + 1 }))); c.sync();
+    let last = c.host.synced.last().unwrap()["at"].as_i64().unwrap();
+    c.sync_came(Some(json!({ "hunts": {}, "goals": {}, "notes": {}, "feats": ["sync-or-swim", "other"], "at": last + 1 }))); c.sync();
     assert!(feats(&c).as_array().unwrap().contains(&json!("other")) && feats(&c).as_array().unwrap().contains(&json!("called-it")));
+    // Overtime: a play session of 3 hours or more, once it ends.
+    assert!(!feats(&c).as_array().unwrap().contains(&json!("overtime")));
+    c.host.now = at(23, 2, 30); c.game_changed(None); answer(&mut c, list(22)); assert!(feats(&c).as_array().unwrap().contains(&json!("overtime")));
 }
 
 #[test] fn stars_settings_and_sound() {
