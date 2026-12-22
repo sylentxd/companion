@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "The app's own three windows: they listen for updates; everything else goes through main.rs's commands.",
-  "windows": ["companion", "settings", "menu"],
+  "description": "The app's own four windows: they listen for updates; everything else goes through main.rs's commands.",
+  "windows": ["companion", "settings", "menu", "unlock"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

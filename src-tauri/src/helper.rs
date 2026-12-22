@@ -12,14 +12,18 @@ const HELPER: &str = "https://cheevio.marttinjx.workers.dev";
 const ORIGIN: &str = "https://cheevio.sylent.eu";
 const WAIT: Duration = Duration::from_secs(20);
 
+/// One connection setup for every request (kept between them).
 pub fn agent() -> ureq::Agent {
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    ureq::Agent::config_builder()
-        .timeout_global(Some(WAIT))
-        .http_status_as_error(false)
-        .user_agent(concat!("CheevioCompanion/", env!("CARGO_PKG_VERSION")))
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
+    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+        ureq::Agent::config_builder()
+            .timeout_global(Some(WAIT))
+            .http_status_as_error(false)
+            .user_agent(concat!("CheevioCompanion/", env!("CARGO_PKG_VERSION")))
+            .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .build().into()
+    });
+    AGENT.clone()
 }
 
 fn get(path: &str, params: &[(&str, String)]) -> Result<(u16, Value), AskError> {
@@ -72,6 +76,7 @@ pub fn defs(appid: u32) -> Result<Vec<Def>, AskError> {
     Ok(data["achievements"].as_array().into_iter().flatten().filter_map(|a| Some(Def {
         id: a["id"].as_str()?.to_string(), name: a["name"].as_str().unwrap_or("").to_string(), percent: a["percent"].as_f64(),
         hidden: a["hidden"] == true, icon: a["iconGray"].as_str().or(a["icon"].as_str()).filter(|url| !url.is_empty()).map(str::to_string),
+        unlocked_icon: a["icon"].as_str().filter(|url| !url.is_empty()).map(str::to_string),
     })).collect())
 }
 

@@ -1,30 +1,14 @@
 {
   "name": "cheevio-app",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "description": "Cheevio companion: a small tray app that shows the achievements you have left in the game you are running.",
-  "main": "main.js",
   "scripts": {
     "start": ".\\build.cmd node node_modules/@tauri-apps/cli/tauri.js dev",
     "test": ".\\build.cmd cargo test --manifest-path src-tauri/Cargo.toml",
     "dist": ".\\build.cmd node node_modules/@tauri-apps/cli/tauri.js build",
-    "old:start": "node launcher.js",
-    "old:dist": "electron-builder --win portable"
-  },
-  "build": {
-    "appId": "eu.sylent.cheevio",
-    "productName": "Cheevio",
-    "win": {
-      "target": "portable",
-      "icon": "build/icon.ico"
-    },
-    "directories": {
-      "output": "dist"
-    }
+    "release": "node release.js"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.1",
-    "electron": "^33.0.0",
-    "electron-builder": "^26.18.0",
-    "png2icons": "^2.0.1"
+    "@tauri-apps/cli": "^2.13.1"
   }
 }

@@ -22,7 +22,7 @@ them. With Rust installed the usual way instead, `build.cmd` just uses that.
 
 ## Where things are
 
-- `src-tauri/src/core.rs`: what it all means — sessions, unlocks, summaries, stars, settings, the
+- `src-tauri/src/core.rs`: what it all means — sessions, unlocks, stars, settings, the
   views. No windows, network or Steam files in it, so `tests.rs` can test all of it.
 - `src-tauri/src/steam.rs`: Steam's own files (who is signed in, installed games, unlocks) and which
   game is running.
@@ -31,9 +31,6 @@ them. With Rust installed the usual way instead, `build.cmd` just uses that.
 - `ui/`: the three windows, and `bridge.js`, their messages to and from the app.
 - `CHEEVIO_USERDATA` (another data folder, side by side with the real app) and `CHEEVIO_STEAM_DIR`
   (another Steam folder) are for testing.
-
-The Electron version before this one is still here (`main.js`, `companion.js` and the other files in
-this folder; `npm run old:start`) until this one is proven with a real Steam.
 
 ## What it does
 
@@ -54,9 +51,9 @@ this folder; `npm run old:start`) until this one is proven with a real Steam.
   because the helper keeps its answers and could miss them until long after. It solves the helper's daily proof-of-work puzzle itself, again
   each day when a new puzzle appears.
 - **Settings panel** (`ui/settings.html`): one small window with
-  every setting — quiet hours with a chosen from/until clock, summary time, show at
+  every setting — grouped in cards (Window, Alerts, System) with on/off switches: quiet hours with a chosen from/until clock, show at
   start, click-through, auto-fade + see-through
-  level, mini bar, sound, window size (site-style segmented pills), Start with Windows
+  level, mini bar, unlock sound + volume, window size (site-style segmented pills), Start with Windows
   (packaged exe only). Same site colors and brand gradient line as the companion.
   Opened from the tray's **Settings…** item or by right-clicking the companion window;
   changes apply immediately and the
@@ -71,13 +68,17 @@ this folder; `npm run old:start`) until this one is proven with a real Steam.
 - **Mini bar mode**: one thin line — game, count, next hunt; click opens the
   game's Cheevio page. The × button in the header hides to the tray; dragging the header
   or banner moves the window.
-- **Unlock toasts** name each new achievement with its rarity ("Engineer (0.4%) — Team
-  Fortress 2"), and every unlock is recorded in `companion-data.json` (profile folder).
-  **Sound on unlock** (default off): a short two-tone chime, made by
-  the app itself.
-- **Session toast**: when a game closes (or changes), a toast says what the session
-  brought — "Team Fortress 2: 1h 20m played · 2 achievements unlocked". Sessions under
-  a minute stay quiet; quitting the app flushes the session without a toast.
+- **Unlock popup** (`ui/unlock.html`): Cheevio's own, not a Windows toast — a small black capsule that drops in at
+  the top middle of the screen the companion is on, with the achievement's picture, name, rarity (in the site's rarity
+  colour) and game; it stays 5 seconds (longer while the mouse is on it), and a click opens the game on Cheevio. Not over
+  games in exclusive fullscreen (nothing is). Every unlock is recorded in `companion-data.json` (profile folder).
+  **Unlock sound** (default off): Chime, Pluck, Sunrise or Tap tap, with a volume; Chime is made by the app itself, the
+  others are in `src-tauri/sounds/` (made by `make.py` there).
+- **Session recap**: when a game closes (or changes), the same popup, in green, says what the session brought —
+  "Session over · Team Fortress 2 · 1h 20m · 2 unlocked". Sessions under a minute stay quiet; quitting the app flushes
+  the session without one. The popup shows top middle, top right or bottom right (Settings: Popup).
+- **Tray badge**: the tray icon carries how many achievements are left in the game running (99+ over 99), drawn by
+  the app (main.rs: badged); none when no game runs.
 - **Playtime counter**: sessions are recorded and the window shows "Playtime today".
 - **Click an achievement**: opens that game on cheevio.sylent.eu in your default browser.
 - **Hunt list**: the star on each achievement marks it as a hunt target; hunted
@@ -85,15 +86,17 @@ this folder; `npm run old:start`) until this one is proven with a real Steam.
   overview: every starred achievement across all games, grouped by game — the star
   un-stars, a row opens the game on the site. Names come from the helper (cached);
   games the app has never seen show as "App <appid>".
-- **Unlock history**: the **History button** in the header shows the latest unlocks
-  (up to 30) with game, date and rarity color, from the local record — no helper
+- **Current goal**: pin one hunted achievement per game (the pin in the Hunts tab); it sits on top of the game view,
+  in pink, and in the mini bar. Unstarring it unpins it.
+- **"?" on an achievement**: opens Steam's guides for the game, searched for its name (a hidden one: the game's guides).
+- **Weekly challenge**: the site's challenge of the week (the helper's `/challenge`, asked at most every 30 minutes):
+  its name, the days left, your points and your place among the Steam group's members.
+- **Search**: the Hunts and History tabs have a search box; History also has All / This game (the game running).
+- **Unlock history**: the **History tab** in the header shows the latest unlocks
+  (up to 300) with game, date and rarity color, from the local record — no helper
   needed. A refresh never yanks you out of these list views.
-- **Daily summary**: one quiet toast on the first look after the chosen hour
-  (default 9 pm, set in the settings panel; an hour inside the quiet hours: the last one
-  before them) — time played, unlocks,
-  rarest find. **Weekly report**: the same on Sunday evenings, over the last 7 days.
 - **Quiet hours** (default 23:00–8:00; both ends choosable in the settings panel):
-  toasts are suppressed; unlocks are still
+  popups are suppressed; unlocks are still
   recorded and shown in the window.
 - **Start hidden** (default): launches straight into the tray; the window appears on
   demand (hotkey, tray click). "Show window at start" is in the settings panel.
@@ -113,8 +116,13 @@ this folder; `npm run old:start`) until this one is proven with a real Steam.
   menu cannot be styled — positioned at the tray icon; clicking elsewhere or Escape
   dismisses it.
   Closing the window hides it to the tray; the app keeps running.
-- **Global hotkey** `Ctrl+Alt+Shift+C`: flips the companion over your game and back (and is
-  the way out of click-through mode).
+- **Global hotkey**, `F8` unless changed in Settings (F1–F12 alone, or a letter, digit or F key with
+  Ctrl/Alt/Shift): flips the companion over your game and back (and is the way out of click-through mode).
+- **First start**: the window opens with a short tip (the tray, the key) until you click "Got it".
+- **Updates**: a signed new version shows a notice; one click installs it and opens the app again.
+  To release: `npm run release` (needs the key in `%USERPROFILE%\.tauri\cheevio-updater.key`), then upload
+  the setup exe, its `.sig` and `latest.json` to a GitHub release tagged `v<version>`.
+- **Log**: errors and crashes go to `cheevio.log` in the data folder.
 - **Start with Windows**: a switch in the settings panel.
 - **Update notice**: checks GitHub (`REPO` in main.rs) on start and every 6 h; a newer release
   gets one toast, and a click opens the download page.

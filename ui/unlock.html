@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cheevio popup</title>
+  <!-- Geom, same as the website and the companion window. -->
+  <link href="fonts/geom.css" rel="stylesheet">
+  <style>
+    :root { color-scheme: dark; --text: #f2f2f2; --text-muted: #8a8a8a; }
+    * { box-sizing: border-box; margin: 0; }
+    html, body { background: transparent; height: 100%; overflow: hidden; }
+    /* The window is the capsule's size and a margin for its shadow (main.rs: fit). */
+    body { display: flex; justify-content: center; align-items: center; padding: 12px 16px 16px; color: var(--text);
+      font: 13px "Geom", system-ui, "Segoe UI", sans-serif; user-select: none; }
+    /* An iPhone-style capsule: drops in from the top, and back up. */
+    .pop { display: flex; gap: 10px; align-items: center; max-width: 440px; padding: 6px 16px 6px 6px; background: #000;
+      border-radius: 999px; box-shadow: 0 6px 24px rgba(0,0,0,.7); white-space: nowrap; cursor: pointer;
+      transform: translateY(-80px) scale(.9); opacity: 0; transition: transform .45s cubic-bezier(.2,1.3,.4,1), opacity .3s; }
+    .pop.in { transform: none; opacity: 1; }
+    /* Where it shows (settings: popupAt): on the right, the capsule keeps to the right; at the bottom, it rises from below. */
+    body.bottom .pop:not(.in) { transform: translateY(80px) scale(.9); }
+    .ic { width: 34px; height: 34px; border-radius: 50%; flex: none; overflow: hidden; display: grid; place-items: center;
+      background: #1a1405; border: 1px solid currentColor; }
+    .ic img { width: 100%; height: 100%; object-fit: cover; }
+    .ic svg { width: 18px; height: 18px; }
+    .t { display: flex; flex-direction: column; min-width: 0; }
+    .n { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+    .s { color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+    .r { font-weight: 600; }
+    .got { color: #6ee0c0; font-weight: 600; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; margin-left: 6px; flex: none; background: currentColor; box-shadow: 0 0 8px currentColor; }
+  </style>
+</head>
+<body>
+  <div class="pop" id="pop" title="Open on Cheevio">
+    <div class="ic" id="ic"></div>
+    <div class="t"><span class="n" id="name"></span><span class="s"><span class="r" id="pct"></span><span id="game"></span></span></div>
+    <span class="dot" id="dot"></span>
+  </div>
+  <script src="bridge.js"></script>
+  <script>
+    // The site's rarity bands, same thresholds and colors (js/util.js: RARITIES; companion.html: bandColor).
+    const bandColor = (p) => p == null ? "#8a8a8a" : p <= 1 ? "#f5c542"
+      : p <= 5 ? "#c084fc" : p <= 10 ? "#60a5fa" : p <= 25 ? "#4cd964" : "#8a8a8a";
+    const TROPHY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 3h10v2h3v3a4 4 0 0 1-4 4h-.3A5 5 0 0 1 13 14.9V17h3v3H8v-3h3v-2.1A5 5 0 0 1 8.3 12H8a4 4 0 0 1-4-4V5h3zm-1 4v1a2 2 0 0 0 2 2V7zm12 0v3a2 2 0 0 0 2-2V7z"/></svg>';
+    const CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+    const SHOWN_MS = 5000;
+    const pop = document.getElementById("pop");
+    let url = "", timer = 0;
+
+    function leave() { pop.classList.remove("in"); setTimeout(() => window.unlock.done(), 450); }
+    function wait() { clearTimeout(timer); timer = setTimeout(leave, SHOWN_MS); }
+
+    window.unlock.onUpdate((v) => {
+      url = v.url;
+      document.body.classList.toggle("bottom", v.at === "bottomRight");
+      const name = document.getElementById("name"), pct = document.getElementById("pct"), game = document.getElementById("game");
+      const ic = document.getElementById("ic"), dot = document.getElementById("dot");
+      if (v.kind === "session") {
+        // A game closed: what the session brought, in the progress green.
+        name.textContent = "Session over";
+        pct.textContent = "";
+        game.textContent = v.game + " · " + v.played;
+        if (v.got) { const got = document.createElement("span"); got.className = "got"; got.textContent = ` · ${v.got} unlocked`; game.append(got); }
+        ic.style.color = dot.style.color = "#6ee0c0";
+        ic.innerHTML = CLOCK;   // our own SVG
+      } else {
+        const color = bandColor(v.percent);
+        name.textContent = v.name + (v.more ? ` +${v.more} more` : "");
+        pct.textContent = v.percent == null ? "" : `${v.percent}% · `;
+        pct.style.color = color;
+        game.textContent = v.game;
+        ic.style.color = dot.style.color = color;
+        ic.innerHTML = TROPHY;   // our own SVG; the achievement's picture over it once it loads
+        if (v.icon) { const img = new Image(); img.alt = ""; img.onload = () => { ic.replaceChildren(img); }; img.src = v.icon; }
+      }
+      // The window to the capsule's size (offset sizes: without the animation's scale), then in.
+      window.unlock.fit(pop.offsetWidth + 32, pop.offsetHeight + 28);
+      requestAnimationFrame(() => pop.classList.add("in"));
+      wait();
+    });
+    // Staying while the mouse is on it.
+    pop.addEventListener("mouseenter", () => clearTimeout(timer));
+    pop.addEventListener("mouseleave", wait);
+    pop.addEventListener("click", () => { if (url) window.unlock.open(url); });
+  </script>
+</body>
+</html>

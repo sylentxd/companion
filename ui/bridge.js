@@ -14,17 +14,22 @@
     onReveal: (callback) => on("reveal", callback),
     open: (url) => send("open", url),
     toggleHunt: (appid, id) => send("hunt", { appid, id }),
+    toggleGoal: (appid, id) => send("goal", { appid, id }),
     setIdentity: (steamid) => send("identity", steamid),
     hide: () => send("hide"),
     settings: () => send("settings"),
     setView: (mode) => send("view", mode),
+    welcomed: () => send("welcomed"),
   };
   window.settings = {
     onUpdate: (callback) => on("update", callback),
     set: (key, value) => send("set", { key, value }),
+    hear: (tone) => send("hear", tone),
     close: () => send("close"),
   };
-  window.menu = { action: (name) => send(name), close: () => send("close") };
+  window.menu = { onUpdate: (callback) => on("update", callback), action: (name) => send(name), close: () => send("close") };
+  window.unlock = { onUpdate: (callback) => on("update", callback), open: (url) => send("open", url), done: () => send("done"),
+    fit: (w, h) => send("fit", { w, h }) };
 
   // Dragging a header moves the window (not its buttons).
   document.addEventListener("mousedown", (e) => {

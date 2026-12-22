@@ -4,7 +4,7 @@
 //! meanwhile; its answer comes back to `answered`, and one that no longer fits is dropped.
 
 use crate::steam::{Game, Identity};
-use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike};
+use chrono::{DateTime, Local, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -12,17 +12,18 @@ use std::path::PathBuf;
 
 const SITE: &str = "https://cheevio.sylent.eu/";
 const NEXT_SHOWN: usize = 5;
-const HISTORY_SHOWN: usize = 30;
+const HISTORY_SHOWN: usize = 300; // (searchable in the window)
+const CHALLENGE_EVERY_MS: i64 = 30 * 60 * 1000; // the weekly challenge, asked again after this
 const KEEP_MS: i64 = 30 * 24 * 3600 * 1000; // sessions and unlocks are kept 30 days
 const EARLY_MS: i64 = 10 * 60 * 1000;       // an unlock dated up to this long before the session is still its own (clocks differ)
-const TITLE: &str = "Cheevio companion";
 
 #[derive(Clone, Debug)]
 pub struct Ach { pub id: String, pub name: String, pub percent: Option<f64>, pub achieved: bool, pub time: i64 }
 
 /// An achievement as the game has it. (icon: the locked one's.)
 #[derive(Clone, Debug)]
-pub struct Def { pub id: String, pub name: String, pub percent: Option<f64>, pub hidden: bool, pub icon: Option<String> }
+/// icon: as it looks locked; unlocked_icon: once you have it.
+pub struct Def { pub id: String, pub name: String, pub percent: Option<f64>, pub hidden: bool, pub icon: Option<String>, pub unlocked_icon: Option<String> }
 
 /// One look at one game for one player. renew: have the helper renew its list of their games first.
 #[derive(Clone, Debug)]
@@ -36,14 +37,20 @@ pub enum AskError { Human, Busy, Net }
 
 pub trait Host {
     fn now(&self) -> DateTime<Local>;
-    fn toast(&mut self, title: &str, body: &str);
-    fn chime(&mut self);
+    /// Cheevio's own popup (ui/unlock.html): new unlocks, or a session's recap. `text` says it in a line (for a
+    /// Windows toast when the popup can't be shown); `pop` is what the popup shows.
+    fn popup(&mut self, text: &str, pop: Value);
+    /// The unlock sound (Settings::tone), at a volume of 0–100.
+    fn chime(&mut self, tone: &str, volume: u64);
     /// Look at a game; `answered` gets the outcome.
     fn ask(&mut self, job: Job);
+    /// The weekly challenge, for this player (the helper's /challenge); `challenge_came` gets it.
+    fn ask_challenge(&mut self, steamid: &str);
     /// A game's achievements, for the hunt list; `defs_came` gets them.
     fn ask_defs(&mut self, appid: u32);
     fn view(&mut self, view: Value);
-    fn status(&mut self, text: &str);
+    /// The tray's tooltip, and its badge: how many achievements are left in the game running (None: no number).
+    fn status(&mut self, text: &str, left: Option<u64>);
     /// A setting changed: the windows follow.
     fn settings_changed(&mut self, key: &str, settings: &Settings);
     fn identities(&self) -> Vec<Identity>;
@@ -63,7 +70,26 @@ struct Unlock { appid: u32, id: String, name: String, #[serde(default)] game: Op
 #[serde(default, rename_all = "camelCase")]
 struct Data {
     sessions: Vec<Session>, unlocks: Vec<Unlock>, hunts: BTreeMap<String, Vec<String>>, games: BTreeMap<String, String>,
-    summary_shown: Option<String>, weekly_shown: Option<String>, settings: Settings,
+    goals: BTreeMap<String, String>, // each game's current goal (one of its hunts)
+    welcomed: bool, // the first-start tip was closed
+    settings: Settings,
+}
+
+/// Where the popup can show (main.rs: Desk::popup).
+pub const POPUP_AT: [&str; 3] = ["top", "topRight", "bottomRight"];
+/// The unlock sounds (main.rs: play).
+pub const TONES: [&str; 4] = ["chime", "pluck", "sunrise", "taptap"];
+
+/// A show/hide key the app can take: F1–F12 alone, or a letter, digit or F key with Ctrl, Alt and/or Shift
+/// (in that order, as the settings page writes it), so plain typing is never taken.
+pub fn hotkey_fits(text: &str) -> bool {
+    let mut parts: Vec<&str> = text.split('+').collect();
+    let Some(key) = parts.pop() else { return false };
+    let mut order = ["Ctrl", "Alt", "Shift"].iter();
+    if !parts.iter().all(|part| order.any(|m| m == part)) { return false; }
+    let f_key = key.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n));
+    let plain = key.len() == 1 && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    f_key || (plain && !parts.is_empty())
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -75,10 +101,18 @@ impl Settings {
         self.0.get(key).and_then(Value::as_bool).unwrap_or(matches!(key, "quietHours" | "autoFade"))
     }
     fn hour(&self, key: &str) -> u32 {
-        let usual = match key { "quietFrom" => 23, "quietTo" => 8, _ => 21 };
+        let usual = if key == "quietFrom" { 23 } else { 8 };
         self.0.get(key).and_then(Value::as_u64).filter(|h| *h < 24).map_or(usual, |h| h as u32)
     }
     pub fn fade_level(&self) -> f64 { self.0.get("fadeLevel").and_then(Value::as_f64).map_or(0.5, |level| level.clamp(0.1, 1.0)) }
+    /// Where Cheevio's popup shows: one of POPUP_AT.
+    pub fn popup_at(&self) -> &str { self.text("popupAt").filter(|at| POPUP_AT.contains(at)).unwrap_or("top") }
+    /// The unlock sound's volume, 0–100.
+    pub fn volume(&self) -> u64 { self.0.get("volume").and_then(Value::as_u64).map_or(100, |v| v.min(100)) }
+    /// The unlock sound: one of TONES.
+    pub fn tone(&self) -> &str { self.text("tone").filter(|t| TONES.contains(t)).unwrap_or("chime") }
+    /// The show/hide key (main.rs: bind).
+    pub fn hotkey(&self) -> &str { self.text("hotkey").filter(|k| hotkey_fits(k)).unwrap_or("F8") }
     pub fn size(&self) -> &str { self.0.get("size").and_then(Value::as_str).filter(|s| ["small", "large"].contains(s)).unwrap_or("medium") }
     /// Where the window was left (as Windows scales it).
     pub fn pos(&self) -> Option<(f64, f64)> {
@@ -91,17 +125,22 @@ impl Settings {
     /// Everything the settings panel shows (Start with Windows: main.rs adds it).
     pub fn panel(&self) -> Value {
         json!({ "quietHours": self.flag("quietHours"), "quietFrom": self.hour("quietFrom"), "quietTo": self.hour("quietTo"),
-            "summaryHour": self.hour("summaryHour"), "showOnStart": self.flag("showOnStart"), "clickThrough": self.flag("clickThrough"),
+            "showOnStart": self.flag("showOnStart"), "clickThrough": self.flag("clickThrough"),
             "autoFade": self.flag("autoFade"), "fadeLevel": self.fade_level(), "miniMode": self.flag("miniMode"),
-            "sound": self.flag("sound"), "size": self.size() })
+            "sound": self.flag("sound"), "tone": self.tone(), "volume": self.volume(), "popupAt": self.popup_at(), "size": self.size(),
+            "hotkey": self.hotkey(), "version": env!("CARGO_PKG_VERSION") })
     }
     /// Whether this is a value the setting can have.
     fn fits(key: &str, value: &Value) -> bool {
         match key {
             "quietHours" | "showOnStart" | "clickThrough" | "autoFade" | "miniMode" | "sound" => value.is_boolean(),
-            "quietFrom" | "quietTo" | "summaryHour" => value.as_u64().is_some_and(|h| h < 24),
+            "quietFrom" | "quietTo" => value.as_u64().is_some_and(|h| h < 24),
             "fadeLevel" => value.is_number(),
             "size" => value.is_string(),
+            "popupAt" => value.as_str().is_some_and(|at| POPUP_AT.contains(&at)),
+            "volume" => value.as_u64().is_some_and(|v| v <= 100),
+            "tone" => value.as_str().is_some_and(|t| TONES.contains(&t)),
+            "hotkey" => value.as_str().is_some_and(hotkey_fits),
             "loginPath" => value.is_string() || value.is_null(),
             _ => false,
         }
@@ -164,21 +203,27 @@ pub struct Core<H: Host> {
     jobs: u64,
     mode: Mode,
     game_view: Value,                 // the last game view, for coming back to it
+    challenge: Option<Value>,         // the weekly challenge as last heard, for whom
+    challenge_asked: Option<i64>,     // when it was asked last (ms)
 }
 
+/// Steam's guides for a game, searched for an achievement's name (none: the game's guides).
+fn guide(appid: u32, name: &str) -> String {
+    let query: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("https://steamcommunity.com/app/{appid}/guides/?searchText={query}")
+}
 fn pct(percent: Option<f64>) -> String { percent.map_or(String::new(), |p| format!(" ({p}%)")) }
 fn plural(n: usize, one: &str) -> String { format!("{n} {one}{}", if n == 1 { "" } else { "s" }) }
 fn duration(ms: i64) -> String {
     let mins = (ms as f64 / 60000.0).round() as i64;
     if mins < 60 { format!("{mins}m") } else { format!("{}h {}m", mins / 60, mins % 60) }
 }
-fn day(at: &DateTime<Local>) -> String { at.format("%a %b %d %Y").to_string() }
 
 impl<H: Host> Core<H> {
     pub fn new(host: H, file: PathBuf) -> Self {
         let (store, data) = Store::open(file);
         let mut core = Core { host, store, data, identities: vec![], identity: None, running: None, session: None, looked_at: None,
-            known: None, list: None, defs: HashMap::new(), renewed: None, pending: None, jobs: 0, mode: Mode::Game, game_view: Value::Null };
+            known: None, list: None, defs: HashMap::new(), renewed: None, pending: None, jobs: 0, mode: Mode::Game, game_view: Value::Null, challenge: None, challenge_asked: None };
         core.find_identity();
         core
     }
@@ -199,7 +244,7 @@ impl<H: Host> Core<H> {
         self.data.sessions.retain(|s| s.end.unwrap_or(s.start) > from);
         self.data.unlocks.retain(|u| u.time > from);
         let now = self.host.now();
-        if let Err(error) = self.store.save(&self.data, &now) { eprintln!("companion data: {error}"); }
+        if let Err(error) = self.store.save(&self.data, &now) { crate::log(&format!("companion data: {error}")); }
     }
 
     // --- From outside: Steam, the clock, the windows ---
@@ -237,7 +282,7 @@ impl<H: Host> Core<H> {
         };
         if self.session.as_ref().is_some_and(|s| s.end.is_some()) { return self.closed(); }
         match taken {
-            Ok(()) => { self.show_game(&job.game); self.summaries(); }
+            Ok(()) => self.show_game(&job.game),
             // What's known stays, with Steam's own latest.
             Err(_) if self.take_local(&job.game) => self.show_game(&job.game),
             Err(error) => {
@@ -273,6 +318,24 @@ impl<H: Host> Core<H> {
         let hunts = self.data.hunts.entry(appid.to_string()).or_default();
         if let Some(at) = hunts.iter().position(|item| item == id) { hunts.remove(at); } else { hunts.push(id.to_string()); }
         if hunts.is_empty() { self.data.hunts.remove(&appid.to_string()); }
+        // (No longer hunted: no longer the goal.)
+        if self.data.goals.get(&appid.to_string()).is_some_and(|goal| goal == id) && !self.hunted(appid, id) { self.data.goals.remove(&appid.to_string()); }
+        self.saved_and_redrawn(appid);
+    }
+
+    /// The game's current goal: this one (hunted too), or none when it already was.
+    pub fn toggle_goal(&mut self, appid: u32, id: &str) {
+        let key = appid.to_string();
+        if self.data.goals.get(&key).is_some_and(|goal| goal == id) { self.data.goals.remove(&key); } else {
+            self.data.goals.insert(key.clone(), id.to_string());
+            if !self.hunted(appid, id) { self.data.hunts.entry(key).or_default().push(id.to_string()); }
+        }
+        self.saved_and_redrawn(appid);
+    }
+
+    fn hunted(&self, appid: u32, id: &str) -> bool { self.data.hunts.get(&appid.to_string()).is_some_and(|ids| ids.iter().any(|i| i == id)) }
+
+    fn saved_and_redrawn(&mut self, appid: u32) {
         self.save();
         if self.mode == Mode::Hunts { return self.show_hunts(false); }
         if let Some(game) = self.running.clone().filter(|g| g.appid == appid && self.list.is_some()) { self.show_game(&game); }
@@ -284,6 +347,16 @@ impl<H: Host> Core<H> {
     }
 
     /// Send what's on show again (a window just opened, or changed views).
+    /// Whether the first-start tip is still to be seen.
+    pub fn welcome_due(&self) -> bool { !self.data.welcomed }
+
+    /// The first-start tip was closed: never shown again.
+    pub fn welcomed(&mut self) {
+        self.data.welcomed = true;
+        self.save();
+        self.redraw();
+    }
+
     pub fn redraw(&mut self) {
         match self.mode {
             Mode::Game if self.game_view.is_null() => self.refresh(),
@@ -335,8 +408,7 @@ impl<H: Host> Core<H> {
                 Some(who) => (Some(who.persona.clone()), "No game running."),
                 None => (None, "Steam was not found on this PC."),
             };
-            self.show(json!({ "state": "idle", "persona": persona, "note": note }));
-            return self.summaries();
+            return self.show(json!({ "state": "idle", "persona": persona, "note": note }));
         };
         if self.looked_at != Some(game.appid) { self.known = None; self.list = None; self.looked_at = Some(game.appid); }
         // (Only before there's something to show: a later look changes the numbers in place.)
@@ -415,8 +487,15 @@ impl<H: Host> Core<H> {
             format!("{}{}", if hidden { "Hidden achievement" } else { &u.name }, pct(u.percent))
         }).collect();
         let more = if fresh.len() > 3 { format!(" and {} more", fresh.len() - 3) } else { String::new() };
-        self.toast(&format!("{}{more} — {}", names.join(", "), game.name));
-        if self.data.settings.flag("sound") && !self.quiet() { self.host.chime(); }
+        if !self.quiet() {
+            let first = &fresh[0];
+            let def = self.def(game.appid, &first.id);
+            let pop = json!({ "kind": "unlock", "at": self.data.settings.popup_at(), "name": if def.is_some_and(|d| d.hidden) { "Hidden achievement" } else { &first.name }, "percent": first.percent,
+                "icon": def.and_then(|d| d.unlocked_icon.as_ref().or(d.icon.as_ref())), "game": game.name, "more": fresh.len() - 1,
+                "url": self.url(game.appid) });
+            self.host.popup(&format!("{}{more} — {}", names.join(", "), game.name), pop);
+        }
+        if self.data.settings.flag("sound") && !self.quiet() { let tone = self.data.settings.tone().to_string(); self.host.chime(&tone, self.data.settings.volume()); }
         self.data.unlocks.append(&mut fresh);
         self.save();
     }
@@ -440,9 +519,13 @@ impl<H: Host> Core<H> {
         if let Some(ended) = self.end_session() {
             let played = ended.end.unwrap_or(ended.start) - ended.start;
             if played >= 60000 { // (not for blinks under a minute)
-                let got = self.data.unlocks.iter().filter(|u| u.appid == ended.appid && u.time >= ended.start - EARLY_MS).count();
-                let got = if got > 0 { format!(" · {} unlocked", plural(got, "achievement")) } else { String::new() };
-                self.toast(&format!("{}: {} played{got}", ended.name, duration(played)));
+                let count = self.data.unlocks.iter().filter(|u| u.appid == ended.appid && u.time >= ended.start - EARLY_MS).count();
+                let got = if count > 0 { format!(" · {} unlocked", plural(count, "achievement")) } else { String::new() };
+                if !self.quiet() {
+                    let pop = json!({ "kind": "session", "at": self.data.settings.popup_at(), "game": ended.name, "played": duration(played),
+                        "got": count, "url": self.url(ended.appid) });
+                    self.host.popup(&format!("{}: {} played{got}", ended.name, duration(played)), pop);
+                }
             }
         }
         if let Some(game) = self.running.clone() {
@@ -476,46 +559,6 @@ impl<H: Host> Core<H> {
         self.data.settings.flag("quietHours") && from != to && if from < to { hour >= from && hour < to } else { hour >= from || hour < to }
     }
     fn quiet(&self) -> bool { self.quiet_at(self.host.now().hour()) }
-    fn toast(&mut self, body: &str) { if !self.quiet() { self.host.toast(TITLE, body); } }
-
-    /// The hour the summaries come at: the chosen one, or when that falls in the quiet hours, the last one before them.
-    fn summary_hour(&self) -> u32 {
-        let chosen = self.data.settings.hour("summaryHour");
-        (0..24).map(|back| (chosen + 24 - back) % 24).find(|hour| !self.quiet_at(*hour)).unwrap_or(chosen)
-    }
-
-    /// One toast an evening (what today brought), and one on Sundays (the last 7 days). None in the quiet hours.
-    fn summaries(&mut self) {
-        let now = self.host.now();
-        if self.quiet() || now.hour() < self.summary_hour() { return; }
-        let today = day(&now);
-        if self.data.summary_shown.as_ref() != Some(&today) {
-            if let Some(text) = self.summary("Today", self.day_start(), false) {
-                self.data.summary_shown = Some(today.clone());
-                self.save();
-                self.toast(&text);
-            }
-        }
-        if now.weekday() == chrono::Weekday::Sun && self.data.weekly_shown.as_ref() != Some(&today) {
-            if let Some(text) = self.summary("This week", (now - Duration::days(7)).timestamp_millis(), true) {
-                self.data.weekly_shown = Some(today);
-                self.save();
-                self.toast(&text);
-            }
-        }
-    }
-
-    fn summary(&self, when: &str, from: i64, with_games: bool) -> Option<String> {
-        let (played, games) = self.played(from, None);
-        let got: Vec<&Unlock> = self.data.unlocks.iter().filter(|u| u.time >= from).collect();
-        if played == 0 && got.is_empty() { return None; } // (nothing happened: stay quiet)
-        let mut parts = vec![format!("{when}: {} played", duration(played))];
-        if with_games { parts.push(plural(games, "game")); }
-        if !got.is_empty() { parts.push(format!("{} unlocked", plural(got.len(), "achievement"))); }
-        let rarest = got.iter().filter(|u| u.percent.is_some()).min_by(|a, b| a.percent.partial_cmp(&b.percent).unwrap_or(std::cmp::Ordering::Equal));
-        if let Some(u) = rarest { parts.push(format!("rarest: {}{}", u.name, pct(u.percent))); }
-        Some(parts.join(" · "))
-    }
 
     // --- The views (ui/companion.html draws them) ---
 
@@ -539,7 +582,8 @@ impl<H: Host> Core<H> {
             Some("loading") => format!("{}…", view["gameName"].as_str().unwrap_or("")),
             _ => view["note"].as_str().unwrap_or("").to_string(),
         };
-        self.host.status(&format!("Cheevio — {text}"));
+        let left = (view["state"] == "ready").then(|| view["total"].as_u64().unwrap_or(0).saturating_sub(view["unlocked"].as_u64().unwrap_or(0)));
+        self.host.status(&format!("Cheevio — {text}"), left);
     }
 
     fn deliver(&mut self, mut view: Value) {
@@ -549,23 +593,34 @@ impl<H: Host> Core<H> {
         view["fade"] = json!(if solid { 1.0 } else { set.fade_level() });
         view["steamid"] = json!(self.identity.as_ref().map(|who| &who.steamid));
         view["identities"] = self.identities.iter().map(|who| json!({ "steamid": who.steamid, "persona": who.persona })).collect();
+        if !self.data.welcomed { view["welcome"] = json!(set.hotkey()); }
         self.host.view(view);
     }
 
     fn show_game(&mut self, game: &Game) {
+        let due = self.challenge_asked.is_none_or(|at| self.ms() - at >= CHALLENGE_EVERY_MS);
+        if let Some(steamid) = self.identity.as_ref().map(|who| who.steamid.clone()).filter(|_| due) {
+            self.challenge_asked = Some(self.ms());
+            self.host.ask_challenge(&steamid);
+        }
         let (Some(list), Some(who)) = (&self.list, &self.identity) else { return };
         let hunts = self.data.hunts.get(&game.appid.to_string()).cloned().unwrap_or_default();
         let mut next: Vec<&Ach> = list.iter().filter(|a| !a.achieved).collect();
         // Hunted first, then rarest first.
         next.sort_by(|a, b| hunts.contains(&b.id).cmp(&hunts.contains(&a.id))
             .then(a.percent.unwrap_or(100.0).total_cmp(&b.percent.unwrap_or(100.0))));
-        let next: Vec<Value> = next.into_iter().take(NEXT_SHOWN).map(|a| {
+        let item = |a: &Ach| {
             let def = self.def(game.appid, &a.id);
+            let hidden = def.is_some_and(|d| d.hidden);
             json!({ "id": a.id, "percent": a.percent, "hunted": hunts.contains(&a.id), "icon": def.and_then(|d| d.icon.as_ref()),
-                "name": if def.is_some_and(|d| d.hidden) { "Hidden achievement" } else { &a.name } })
-        }).collect();
+                "name": if hidden { "Hidden achievement" } else { &a.name }, "guide": guide(game.appid, if hidden { "" } else { &a.name }) })
+        };
+        // The goal (still locked) on top; not again in the list.
+        let goal = self.data.goals.get(&game.appid.to_string()).and_then(|id| next.iter().find(|a| a.id == *id)).map(|a| item(a));
+        let next: Vec<Value> = next.iter().filter(|a| goal.as_ref().is_none_or(|g| g["id"] != a.id)).take(NEXT_SHOWN).map(|a| item(a)).collect();
+        let challenge = self.challenge.as_ref().filter(|c| c["steamid"] == who.steamid.as_str()).cloned();
         let view = json!({ "state": "ready", "persona": who.persona, "gameName": game.name, "appid": game.appid, "url": self.url(game.appid),
-            "unlocked": list.iter().filter(|a| a.achieved).count(), "total": list.len(), "next": next,
+            "unlocked": list.iter().filter(|a| a.achieved).count(), "total": list.len(), "next": next, "goal": goal, "challenge": challenge,
             "playedToday": duration(self.played(self.day_start(), Some(game.appid)).0),
             "note": if list.is_empty() { Some("No achievement data for this game yet.") } else { None } });
         self.show(view);
@@ -580,12 +635,26 @@ impl<H: Host> Core<H> {
             let items: Vec<Value> = ids.iter().map(|id| {
                 let name = match self.def(appid, id) {
                     Some(d) if d.hidden => "Hidden achievement".to_string(), Some(d) => d.name.clone(), None => format!("Achievement {id}") };
-                json!({ "id": id, "appid": appid, "url": self.url(appid), "name": name })
+                json!({ "id": id, "appid": appid, "url": self.url(appid), "name": name, "goal": self.data.goals.get(key).is_some_and(|g| g == id) })
             }).collect();
             groups.push(json!({ "appid": appid, "name": self.game_name(appid), "url": self.url(appid), "items": items }));
         }
         let note = groups.is_empty().then_some("No hunted achievements yet. Star one with ★ in the game view.");
         self.deliver(json!({ "state": "hunts", "groups": groups, "note": note }));
+    }
+
+    /// The helper's /challenge answer for `steamid`: what the window shows of it (the player's place among the
+    /// group's members, when they're one).
+    pub fn challenge_came(&mut self, steamid: &str, answer: Value) {
+        let (c, me) = (&answer["challenge"], &answer["me"]);
+        if !c["name"].is_string() { return; }
+        let players = answer["players"].as_array().map_or(&[][..], Vec::as_slice);
+        let rank = players.iter().position(|p| p["steamid"] == steamid).map(|at| at + 1);
+        let value = me["value"].as_f64().unwrap_or(0.0);
+        let unit = &c["unit"][if value == 1.0 { 0 } else { 1 }];
+        self.challenge = Some(json!({ "steamid": steamid, "name": c["name"], "emblem": c["emblem"], "end": answer["week"]["end"],
+            "value": value, "unit": unit, "plus": c["plus"] == true, "rank": rank, "member": me["member"] == true }));
+        if self.mode == Mode::Game { if let Some(game) = self.running.clone().filter(|_| self.list.is_some()) { self.show_game(&game); } }
     }
 
     fn show_history(&mut self) {
@@ -594,6 +663,7 @@ impl<H: Host> Core<H> {
         let entries: Vec<Value> = latest.into_iter().take(HISTORY_SHOWN).map(|u| json!({ "id": u.id, "appid": u.appid, "name": u.name,
             "percent": u.percent, "game": u.game.clone().unwrap_or_else(|| self.game_name(u.appid)), "time": u.time, "url": self.url(u.appid) })).collect();
         let note = entries.is_empty().then_some("No unlocks recorded yet.");
-        self.deliver(json!({ "state": "history", "entries": entries, "note": note }));
+        let current = self.running.as_ref().map(|g| g.appid);
+        self.deliver(json!({ "state": "history", "entries": entries, "note": note, "current": current }));
     }
 }

@@ -8,15 +8,16 @@ use std::path::PathBuf;
 const HK: u32 = 367520;
 fn at(day: u32, h: u32, m: u32) -> DateTime<Local> { Local.with_ymd_and_hms(2026, 12, day, h, m, 0).unwrap() }
 
-struct Fake { now: DateTime<Local>, toasts: Vec<String>, chimes: usize, jobs: Vec<Job>, defs: Vec<u32>, view: Value, states: Vec<String>, local: HashMap<String, HashMap<String, i64>> }
+struct Fake { now: DateTime<Local>, toasts: Vec<String>, chimes: usize, jobs: Vec<Job>, defs: Vec<u32>, view: Value, states: Vec<String>, local: HashMap<String, HashMap<String, i64>>, left: Option<u64> }
 impl Host for Fake {
     fn now(&self) -> DateTime<Local> { self.now }
-    fn toast(&mut self, _: &str, body: &str) { self.toasts.push(body.into()); }
-    fn chime(&mut self) { self.chimes += 1; }
+    fn popup(&mut self, text: &str, pop: Value) { assert!(pop["kind"].is_string() && pop["at"].is_string() && pop["url"].is_string()); self.toasts.push(text.into()); }
+    fn chime(&mut self, _tone: &str, _volume: u64) { self.chimes += 1; }
     fn ask(&mut self, job: Job) { self.jobs.push(job); }
+    fn ask_challenge(&mut self, _: &str) {}
     fn ask_defs(&mut self, appid: u32) { self.defs.push(appid); }
     fn view(&mut self, view: Value) { self.states.push(view["state"].as_str().unwrap().into()); self.view = view; }
-    fn status(&mut self, _: &str) {}
+    fn status(&mut self, _: &str, left: Option<u64>) { self.left = left; }
     fn settings_changed(&mut self, _: &str, _: &Settings) {}
     fn identities(&self) -> Vec<Identity> {
         ["1", "2"].map(|n| Identity { steamid: format!("7656119800000000{n}"), accountid: n.into(), persona: format!("P{n}"), stamp: 0 }).into()
@@ -30,10 +31,10 @@ fn folder(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
-fn fake() -> Fake { Fake { now: at(22, 15, 0), toasts: vec![], chimes: 0, jobs: vec![], defs: vec![], view: Value::Null, states: vec![], local: HashMap::new() } }
+fn fake() -> Fake { Fake { now: at(22, 15, 0), toasts: vec![], chimes: 0, jobs: vec![], defs: vec![], view: Value::Null, states: vec![], local: HashMap::new(), left: None } }
 fn core(name: &str) -> Core<Fake> { Core::new(fake(), folder(name).join("companion-data.json")) }
 fn game() -> Option<Game> { Some(Game { appid: HK, name: "Hollow Knight".into() }) }
-fn defs() -> Vec<Def> { (0..63).map(|i| Def { id: format!("A{i}"), name: format!("Ach {i}"), percent: Some(90.0 - i as f64), hidden: i == 60, icon: None }).collect() }
+fn defs() -> Vec<Def> { (0..63).map(|i| Def { id: format!("A{i}"), name: format!("Ach {i}"), percent: Some(90.0 - i as f64), hidden: i == 60, icon: None, unlocked_icon: None }).collect() }
 fn list(n: usize) -> Option<Vec<Ach>> {
     Some((0..63).map(|i| Ach { id: format!("A{i}"), name: format!("Ach {i}"), percent: Some(90.0 - i as f64), achieved: i < n, time: if i < n { 1_600_000_000 } else { 0 } }).collect())
 }
@@ -100,12 +101,10 @@ fn history(c: &mut Core<Fake>) -> usize { c.set_view("history"); let n = c.host.
     answer(&mut c, list(9)); assert_eq!((shown(&c).as_str(), c.host.toasts.len()), ("9 of 63", 1));
 }
 
-#[test] fn summaries_keep_out_of_the_quiet_hours() {
-    let mut c = core("summary"); c.set_setting("summaryHour", json!(23)); c.game_changed(game()); answer(&mut c, list(21));
-    c.host.now = at(22, 23, 10); c.refresh(); answer(&mut c, list(21)); assert!(c.host.toasts.is_empty());
-    c.host.now = at(22, 22, 10); c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.toasts, ["Today: 7h 10m played"]);
-    c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.toasts.len(), 1);
-    c.host.now = at(27, 22, 0); c.refresh(); answer(&mut c, list(21)); assert!(c.host.toasts.last().unwrap().starts_with("This week: "), "{:?}", c.host.toasts);
+#[test] fn quiet_hours_keep_popups_away() {
+    let mut c = core("quiet"); c.game_changed(game()); answer(&mut c, list(21)); // (quiet hours: on, 23–8, at first)
+    c.host.now = at(22, 23, 10); c.host.local.insert("1".into(), local(22, at(22, 23, 9))); c.local_changed();
+    assert!(c.host.toasts.is_empty()); assert_eq!(history(&mut c), 1); // kept, not said
 }
 
 #[test] fn stars_settings_and_sound() {
@@ -117,6 +116,11 @@ fn history(c: &mut Core<Fake>) -> usize { c.set_view("history"); let n = c.host.
     c.toggle_hunt(HK, "A30"); assert!(c.host.view["note"].is_string()); c.set_view("game");
     c.set_setting("sound", json!(true)); c.host.local.insert("1".into(), local(22, at(22, 15, 1))); c.local_changed(); assert_eq!(c.host.chimes, 1);
     c.set_setting("quietFrom", json!(99)); c.set_setting("nonsense", json!(1)); assert_eq!(c.settings().panel()["quietFrom"], 23);
+    assert_eq!(c.settings().panel()["tone"], "chime");
+    c.set_setting("tone", json!("pluck")); c.set_setting("tone", json!("boom")); assert_eq!(c.settings().panel()["tone"], "pluck");
+    assert_eq!(c.host.left, Some(41)); // 22 of 63 unlocked
+    c.set_setting("popupAt", json!("bottomRight")); c.set_setting("popupAt", json!("left")); assert_eq!(c.settings().panel()["popupAt"], "bottomRight");
+    assert_eq!(c.settings().panel()["volume"], 100); c.set_setting("volume", json!(40)); c.set_setting("volume", json!(400)); assert_eq!(c.settings().panel()["volume"], 40);
     c.set_setting("clickThrough", json!(true)); assert_eq!(c.host.view["fade"], 1.0);
 }
 
@@ -165,3 +169,37 @@ fn kv(value: &Value) -> Vec<u8> {
 
 /// The real helper: run by hand (cargo test -- --ignored).
 #[test] #[ignore] fn the_real_helper_answers() { assert_eq!(crate::helper::defs(HK).unwrap().len(), 63); }
+
+#[test] fn tray_badge() {
+    let icon = crate::badged(7);
+    let px = |x: usize, y: usize| { let i = (y * 64 + x) * 4; icon.rgba()[i..i + 4].to_vec() };
+    assert_eq!((icon.width(), icon.height()), (64, 64));
+    assert_eq!(px(36, 48), [255, 92, 134, 255]); // the pink pill, left of the 7
+    assert_eq!(px(45, 39), [0, 0, 0, 255]);      // the 7's top row
+    assert_eq!(crate::badged(1234).width(), 64);  // 99+
+}
+
+#[test] fn goals_guides_and_the_challenge() {
+    let mut c = core("goals"); c.game_changed(game()); answer(&mut c, list(21));
+    c.toggle_goal(HK, "A40"); let v = c.host.view.clone();
+    assert_eq!(v["goal"]["id"], "A40"); assert!(v["next"].as_array().unwrap().iter().all(|a| a["id"] != "A40")); // on top, not twice
+    assert_eq!(v["next"][0]["guide"].as_str().unwrap(), format!("https://steamcommunity.com/app/{HK}/guides/?searchText=Ach%2062"));
+    c.toggle_hunt(HK, "A40"); assert!(c.host.view["goal"].is_null()); // unstarred: no longer the goal
+    let me = c.host.view["steamid"].as_str().unwrap().to_string();
+    c.challenge_came(&me, json!({ "week": { "end": 1 }, "challenge": { "name": "Biggest gains", "unit": ["point", "points"], "plus": true },
+        "players": [{ "steamid": "1" }, { "steamid": me }], "me": { "value": 1240, "member": true } }));
+    assert_eq!((c.host.view["challenge"]["rank"].clone(), c.host.view["challenge"]["unit"].clone()), (json!(2), json!("points")));
+}
+
+#[test] fn the_key_and_the_first_start_tip() {
+    for good in ["F8", "F12", "Ctrl+K", "Ctrl+Alt+Shift+C", "Alt+F4", "Shift+1"] { assert!(hotkey_fits(good), "{good}"); }
+    for bad in ["", "K", "F13", "F0", "Alt+Ctrl+K", "Ctrl+Ctrl+K", "Ctrl+", "Win+K", "ctrl+k", "Ctrl+Space"] { assert!(!hotkey_fits(bad), "{bad}"); }
+    let mut c = core("welcome");
+    assert_eq!(c.settings().panel()["hotkey"], "F8");
+    c.set_setting("hotkey", json!("K")); assert_eq!(c.settings().hotkey(), "F8");
+    c.set_setting("hotkey", json!("Ctrl+Alt+K")); assert_eq!(c.settings().hotkey(), "Ctrl+Alt+K");
+    assert!(c.welcome_due()); c.refresh(); assert_eq!(c.host.view["welcome"], "Ctrl+Alt+K");
+    c.welcomed(); assert!(!c.welcome_due()); assert!(c.host.view["welcome"].is_null());
+    let again = Core::new(fake(), std::env::temp_dir().join("cheevio-tests/welcome/companion-data.json"));
+    assert!(!again.welcome_due()); // kept
+}

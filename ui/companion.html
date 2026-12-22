@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <title>Cheevio companion</title>
-  <!-- Geom, same as the website (cheevio/index.html loads it from Google Fonts). -->
-  <link href="https://fonts.googleapis.com/css2?family=Geom:ital,wght@0,300..900;1,300..900&display=swap" rel="stylesheet">
+  <!-- Geom, same as the website: kept in the app (fonts/), so it needs no network. -->
+  <link href="fonts/geom.css" rel="stylesheet">
   <style>
     :root { color-scheme: dark;
       /* The website's design tokens (cheevio/css/styles.css) — the same colors as the site. */
@@ -27,72 +27,120 @@
     /* Smooth: everything glides instead of snapping. */
     @keyframes fadein { from { opacity: 0; } }
     @keyframes rowin { from { opacity: 0; transform: translateY(3px); } }
-    header { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
-      border-bottom: 1px solid var(--line); color: var(--text-muted); font-size: 11px; }
-    /* The site's brand gradient (css: --perfect-gradient), as a thin line under the header. */
-    .brand-line { height: 2px; background: linear-gradient(90deg, var(--brand), var(--perfect)); }
-    header b { color: #a8a8a8; font-weight: 600; font-size: 12px; }
-    header select { background: #070707; color: #a8a8a8; border: 1px solid #1f1f1f;
-      border-radius: 6px; font: inherit; font-size: 12px; padding: 1px 4px; max-width: 130px; transition: border-color .15s ease; }
-    header .spacer { flex: 1; }
-    .hide-btn { background: none; border: none; color: #858585; font-size: 14px;
-      cursor: pointer; padding: 0 2px;
-      transition: color .15s ease; }
-    .hide-btn:hover { color: #f2f2f2; }
-    .view-btn { background: none; border: none; color: #858585; font-size: 12px;
-      cursor: pointer; padding: 0 3px;
-      transition: color .15s ease; }
-    .view-btn:hover { color: #f2f2f2; }
-    .view-btn.active { color: var(--perfect); }
+    header { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 14px; color: var(--text-muted); font-size: 11px; }
+    .who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+    header b { color: var(--text); font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* Green while a game runs. */
+    .live { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #3a3a3a; transition: background .3s, box-shadow .3s; }
+    .live.on { background: var(--uncommon); box-shadow: 0 0 6px var(--uncommon); }
+    header select { background: #111; color: var(--text-soft); border: 1px solid var(--line);
+      border-radius: 8px; font: inherit; font-size: 12px; padding: 2px 4px; max-width: 120px; }
+    /* Game · Hunts · History: the site's segmented control, as one joined pill. */
+    .tabs { display: inline-flex; gap: 2px; padding: 2px; background: #111; border: 1px solid var(--line); border-radius: 999px; flex: none; }
+    .tab { padding: 3px 9px; border: none; border-radius: 999px; background: transparent; color: var(--text-muted);
+      font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap; transition: color .2s, background .2s; }
+    .tab:hover { color: var(--text-soft); }
+    .tab.active { color: var(--text); background: #262626; }
+    .hide-btn { width: 22px; height: 22px; border-radius: 50%; border: none; background: #151515; color: var(--text-muted);
+      font-size: 12px; cursor: pointer; flex: none; transition: color .15s, background .15s; }
+    .hide-btn:hover { color: var(--text); background: #222; }
+    .tab:focus-visible, .hide-btn:focus-visible { outline: 2px solid var(--perfect); outline-offset: 2px; }
     /* The header stays; only what's under it scrolls, with a thin bar in the site's colors. */
     html, body { height: 100%; overflow: hidden; }
     #full:not([hidden]) { display: flex; flex-direction: column; max-height: 100%; }
-    #full header, #full .brand-line { flex: none; }
+    #full header { flex: none; }
+    li[hidden], section[hidden], .note[hidden] { display: none; }
     #view { padding: 0 0 10px; min-height: 0; overflow-y: auto; }
     #view::-webkit-scrollbar { width: 8px; }
     #view::-webkit-scrollbar-track { background: transparent; }
     #view::-webkit-scrollbar-thumb { background: #2c2c2c; border-radius: 4px; border: 2px solid transparent; background-clip: content-box; }
     #view::-webkit-scrollbar-thumb:hover { background: #454545; background-clip: content-box; border: 2px solid transparent; }
     .still * { animation: none !important; }   /* the same game or list drawn again: no fading in anew */
-    .note { color: #858585; font-size: 12px; line-height: 1.5; padding: 10px 12px; }
-    .banner { position: relative; height: 92px; }
+    /* The first-start tip (until "Got it"). */
+    .welcome { margin: 12px 10px 0; padding: 14px; border-radius: 12px; border: 1px solid rgba(255,92,134,.35);
+      background: linear-gradient(160deg, rgba(170,0,48,.22), rgba(255,92,134,.05)); }
+    .welcome b { display: block; font-size: 15px; margin-bottom: 8px; }
+    .welcome .steps { display: flex; flex-direction: column; gap: 7px; color: #cfcfcf; font-size: 12.5px; }
+    .welcome .st { display: flex; gap: 8px; align-items: baseline; }
+    .welcome .st i { font-style: normal; color: var(--perfect); font-weight: 700; width: 12px; flex: none; }
+    .welcome kbd { font: 600 11px "Geom", sans-serif; padding: 1px 6px; border: 1px solid #3a3a3a; border-bottom-width: 2px;
+      border-radius: 5px; background: #161616; color: var(--text); }
+    .welcome button { margin-top: 12px; width: 100%; padding: 7px; border: none; border-radius: 999px; cursor: pointer;
+      background: linear-gradient(90deg, var(--brand), var(--perfect)); color: #fff; font: 600 12.5px "Geom", sans-serif; }
+    .note { color: #858585; font-size: 12px; line-height: 1.5; padding: 10px 14px; }
+    /* The game's cover art, rounded, with the name and progress on it. */
+    .banner { position: relative; height: 128px; margin: 0 10px; border-radius: 12px; overflow: hidden; background: #111; }
     .banner-img { position: absolute; inset: 0; width: 100%; height: 100%;
-      object-fit: cover; pointer-events: none; animation: fadein .35s ease; }
-    .banner::after { content: ""; position: absolute; inset: 0;
-      background: linear-gradient(rgba(5,5,8,0.25), rgba(5,5,8,0.92)); }
-    .banner-text { position: absolute; left: 12px; bottom: 8px; right: 12px; z-index: 1; }
-    .game { font-size: 15px; font-weight: 600; text-shadow: 0 1px 4px #000;
+      object-fit: cover; object-position: center 40%; pointer-events: none; animation: fadein .35s ease; }
+    .banner::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 30%, rgba(0,0,0,.85)); }
+    .banner-text { position: absolute; left: 12px; bottom: 10px; right: 12px; z-index: 1; }
+    .game { font-size: 17px; font-weight: 700; text-shadow: 0 1px 4px #000;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .count { color: #c8c8c8; font-size: 11px; text-shadow: 0 1px 4px #000; }
-    .count.perfect { color: var(--perfect); font-weight: 600; }
     /* The site's progress bar (css: .bar/.bar-fill): green gradient, pink at 100%. */
-    .progress { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; }
-    .progress .track { position: relative; flex: 1; height: 6px; border-radius: 999px;
-      background: #1a1a1a; overflow: hidden; }
+    .progress { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 11.5px; color: #d0d0d0; }
+    .progress .track { position: relative; flex: 1; height: 4px; border-radius: 999px; background: rgba(255,255,255,.15); overflow: hidden; }
     .progress .fill { position: absolute; inset: 0 auto 0 0; border-radius: inherit;
-      background: linear-gradient(90deg, var(--progress), var(--progress-2));
-      transition: width .4s ease; animation: fadein .3s ease; }
-    .progress span { font-size: 11px; font-weight: 600; color: var(--progress-2);
-      min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+      background: linear-gradient(90deg, var(--progress), var(--progress-2)); transition: width .4s ease; animation: fadein .3s ease; }
+    .progress .pct { font-weight: 600; color: var(--progress-2); font-variant-numeric: tabular-nums; }
     .progress.perfect .fill { background: linear-gradient(90deg, var(--brand), var(--perfect)); }
-    .progress.perfect span { color: var(--perfect); }
-    .playtime { padding: 8px 12px 0; color: #858585; text-shadow: none; }
-    .next-title { color: #858585; font-size: 10px; text-transform: uppercase;
-      letter-spacing: 0.08em; margin: 10px 12px 6px; }
-    ul { list-style: none; padding: 0 12px; }
-    li { display: flex; align-items: center; gap: 8px; padding: 6px 8px;
-      border: 1px solid #1f1f1f; border-radius: 8px; margin-bottom: 6px;
-      background: #070707; cursor: pointer;
-      transition: border-color .15s ease, box-shadow .15s ease; animation: rowin .18s ease; }
-    li:hover { border-color: #4a4a4a; }
-    li img { width: 28px; height: 28px; border-radius: 6px; flex: none; }
-    li .star { color: #4a4a4a; font-size: 13px; flex: none;
-      transition: color .15s ease, transform .15s ease; }
-    li .star.hunted { color: var(--perfect); transform: scale(1.15); }
-    li .body { flex: 1; min-width: 0; }
-    li .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    li .rare { font-size: 11px; }
-    .hidden-name { color: #858585; font-style: italic; }
+    .progress.perfect .pct, .progress.perfect .of { color: var(--perfect); font-weight: 600; }
+    .meta { display: flex; justify-content: space-between; gap: 8px; padding: 10px 16px 0; color: var(--text-muted); font-size: 11.5px; }
+    .next-title { font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: #6b6b6b; margin: 12px 16px 6px; }
+    /* A list: one iPhone-style card of rows. */
+    ul { list-style: none; margin: 0 10px; padding: 0 10px; background: #0f0f0f; border: 1px solid #191919; border-radius: 12px; }
+    li { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid rgba(255,255,255,.05);
+      cursor: pointer; animation: rowin .18s ease; }
+    li:last-child { border-bottom: none; }
+    li:hover .name { color: #fff; }
+    li .ic { width: 34px; height: 34px; border-radius: 8px; flex: none; background: #1a1a1a; border: 1.5px solid;
+      display: grid; place-items: center; overflow: hidden; }
+    li .ic img { width: 100%; height: 100%; object-fit: cover; }
+    li .ic svg { width: 16px; height: 16px; opacity: .55; }
+    li .star { color: #3a3a3a; font-size: 15px; flex: none; cursor: pointer; transition: color .15s ease, transform .15s ease; }
+    li .star:hover { color: #6b6b6b; }
+    li .star.hunted { color: var(--perfect); }
+    li .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    li .name { font-weight: 600; color: #e8e8e8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color .15s; }
+    li .rare { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* "?": Steam's guides for it. */
+    .guide { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #2a2a2a; background: #151515; color: #8a8a8a;
+      font: 600 11px "Geom", sans-serif; display: grid; place-items: center; flex: none; cursor: pointer; transition: color .15s, border-color .15s; }
+    .guide:hover { color: var(--text); border-color: var(--line-hover); }
+    li .pin { width: 18px; height: 18px; flex: none; color: #3a3a3a; cursor: pointer; display: grid; transition: color .15s; }
+    li .pin:hover { color: #6b6b6b; }
+    li .pin.on { color: var(--perfect); }
+    /* The game's current goal, on top. */
+    .goal { margin: 12px 10px 0; padding: 10px 12px; border-radius: 12px; display: flex; align-items: center; gap: 10px; cursor: pointer;
+      background: linear-gradient(90deg, rgba(170,0,48,.18), rgba(255,92,134,.06)); border: 1px solid rgba(255,92,134,.35); }
+    .goal > svg { width: 18px; height: 18px; color: var(--perfect); flex: none; }
+    .goal .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .goal .k, .chal .k { font-size: 10px; letter-spacing: .09em; text-transform: uppercase; font-weight: 600; white-space: nowrap; }
+    .goal .k { color: var(--perfect); }
+    .goal .name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .goal .rare { font-size: 11px; }
+    /* The weekly challenge (the site's /challenge). */
+    .chal { margin: 12px 10px 0; padding: 10px 12px; border-radius: 12px; background: #0f0f0f; border: 1px solid #191919;
+      display: flex; align-items: center; gap: 10px; cursor: pointer; }
+    .chal .em { width: 34px; height: 34px; border-radius: 50%; flex: none; background: radial-gradient(#3a2a08, #1a1405);
+      border: 1.5px solid #f5c54277; display: grid; place-items: center; font-size: 16px; }
+    .chal .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .chal .k { color: #6b6b6b; }
+    .chal .name { font-weight: 600; }
+    .chal .s { font-size: 11px; color: var(--text-muted); }
+    .chal .rank { font-weight: 700; font-size: 16px; flex: none; }
+    .chal .rank.join { font-size: 10.5px; font-weight: 500; color: var(--text-muted); text-align: right; width: 64px; }
+    /* Search (Hunts, History) and This game (History). */
+    #tools { display: flex; gap: 8px; align-items: center; margin: 2px 10px 0; flex: none; }
+    #tools[hidden] { display: none; }
+    .search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; background: #111; border: 1px solid var(--line);
+      border-radius: 999px; padding: 4px 10px; color: #6b6b6b; }
+    .search:focus-within { border-color: var(--line-hover); }
+    .search svg { width: 13px; height: 13px; flex: none; }
+    .search input { flex: 1; min-width: 0; background: none; border: none; outline: none; color: var(--text); font: inherit; font-size: 12px; }
+    .search input::placeholder { color: #6b6b6b; }
+    .search input::-webkit-search-cancel-button { opacity: .45; cursor: pointer; }
+    #scope[hidden] { display: none; }
+    .hidden-name { color: #858585 !important; font-style: italic; font-weight: 500 !important; }
     #bar { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px;
       cursor: pointer; font-size: 12px; color: #a8a8a8;
       transition: background .15s ease; }
@@ -106,14 +154,20 @@
 <body>
   <div id="full" class="window">
     <header data-drag>
-      <b id="persona">Cheevio</b>
-      <select id="account-picker" hidden></select>
-      <span class="spacer"></span>
-      <button class="view-btn" id="view-hunts" title="Hunt list — starred achievements">★</button>
-      <button class="view-btn" id="view-history" title="Unlock history">History</button>
+      <span class="who"><span class="live" id="live" title="A game is running"></span><b id="persona">Cheevio</b>
+        <select id="account-picker" hidden></select></span>
+      <span class="tabs">
+        <button class="tab" data-view="game">Game</button>
+        <button class="tab" data-view="hunts" title="Hunt list: starred achievements">★ Hunts</button>
+        <button class="tab" data-view="history" title="Unlock history">History</button>
+      </span>
       <button class="hide-btn" id="hide-btn" title="Hide to tray">×</button>
     </header>
-    <div class="brand-line"></div>
+    <div id="tools" hidden>
+      <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input id="find" type="search" placeholder="Search" aria-label="Search"></label>
+      <span class="tabs" id="scope"><button class="tab" data-scope="all">All</button><button class="tab" data-scope="game">This game</button></span>
+    </div>
     <div id="view"><p class="note">Waiting…</p></div>
   </div>
   <div id="mini" class="window" hidden>
@@ -138,14 +192,26 @@
     // The site's rarity bands, same thresholds and colors (js/util.js: RARITIES).
     const bandColor = (p) => p == null ? "#4a4a4a" : p <= 1 ? "#f5c542"
       : p <= 5 ? "#c084fc" : p <= 10 ? "#60a5fa" : p <= 25 ? "#4cd964" : "#8a8a8a";
+    const bandName = (p) => p <= 1 ? "Legendary" : p <= 5 ? "Epic" : p <= 10 ? "Rare" : p <= 25 ? "Uncommon" : "Common";
+    const rarity = (p) => p == null ? "" : p + "% · " + bandName(p);
+    // Our own SVG, where an achievement has no picture (or until it loads).
+    const LOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+    const TROPHY = '<svg viewBox="0 0 24 24" fill="#fff"><path d="M7 3h10v2h3v3a4 4 0 0 1-4 4h-.3A5 5 0 0 1 13 14.9V17h3v3H8v-3h3v-2.1A5 5 0 0 1 8.3 12H8a4 4 0 0 1-4-4V5h3zm-1 4v1a2 2 0 0 0 2 2V7zm12 0v3a2 2 0 0 0 2-2V7z"/></svg>';
+    const PIN = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15 3l6 6-3 1-4 4 1 5-2 2-4-5-5 5-1-1 5-5-5-4 2-2 5 1 4-4z"/></svg>';
+    const guideHtml = (url) => url ? '<button class="guide" data-guide="' + esc(url) + '" title="How? Steam guides">?</button>' : "";
+    // How long until a moment (Unix seconds): "3d", "5h".
+    const until = (end) => { const h = Math.max(0, (end * 1000 - Date.now()) / 3600000); return h >= 24 ? Math.ceil(h / 24) + "d" : Math.ceil(h) + "h"; };
+    const iconHtml = (icon, c, svg = LOCK) => '<span class="ic" style="border-color:' + c + '55">' +
+      (icon ? '<img src="' + esc(icon) + '" alt="">' : svg) + "</span>";
 
     // The site's progress bar; at 100% it turns pink like the site's perfect games.
     function progressHtml(v) {
       const perfect = v.total > 0 && v.unlocked >= v.total;
       const pct = v.total ? Math.round((v.unlocked / v.total) * 100) : 0;
       return '<div class="progress' + (perfect ? " perfect" : "") + '">' +
-        '<div class="track"><div class="fill" style="width:' + pct + '%"></div></div>' +
-        "<span>" + pct + "%</span></div>";
+        '<span class="of">' + (perfect ? "All unlocked!" : v.unlocked + " / " + v.total) + "</span>" +
+        '<span class="track"><span class="fill" style="width:' + pct + '%"></span></span>' +
+        '<span class="pct">' + pct + "%</span></div>";
     }
 
     function renderFull(v) {
@@ -162,33 +228,39 @@
           '<p class="note">' + esc(v.note) + "</p>";
         return;
       }
-      // Ready: banner with the game's cover art, then the site-style progress bar.
-      // At 100% the count and the bar turn pink, like the site's perfect games.
-      const perfect = v.total > 0 && v.unlocked >= v.total;
+      // Ready: the game's cover art with its name and progress on it, then the next locked ones.
       const bannerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/" + v.appid + "/header.jpg";
       let html = '<div class="banner" data-drag>' +
-        '<img class="banner-img" src="' + bannerUrl + '">' +
-        '<div class="banner-text"><p class="game">' + esc(v.gameName) + "</p>" +
-        '<p class="count' + (perfect ? " perfect" : "") + '">' +
-        (perfect ? "All unlocked!" : v.unlocked + " of " + v.total + " unlocked") + "</p></div>" +
-        "</div>" + progressHtml(v);
-      html += '<p class="count playtime">Playtime today: ' + esc(v.playedToday) + "</p>";
+        '<img class="banner-img" src="' + bannerUrl + '" alt="">' +
+        '<div class="banner-text"><p class="game">' + esc(v.gameName) + "</p>" + progressHtml(v) + "</div></div>";
+      const left = Math.max(0, v.total - v.unlocked);
+      html += '<p class="meta"><span>Playing now · ' + esc(v.playedToday) + " today</span>" +
+        (v.total ? "<span>" + (left ? left + " left" : "") + "</span>" : "") + "</p>";
+      if (v.goal) {
+        const g = v.goal, c = bandColor(g.percent);
+        html += '<div class="goal" data-url="' + esc(v.url) + '">' + PIN + '<span class="body"><span class="k">Current goal</span>' +
+          '<span class="name' + (g.name === "Hidden achievement" ? " hidden-name" : "") + '">' + esc(g.name) + "</span>" +
+          (g.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(g.percent)) + "</span>") + "</span>" + guideHtml(g.guide) + "</div>";
+      }
+      if (v.challenge) {
+        const ch = v.challenge;
+        const value = (ch.plus ? "+" : "") + Math.round(ch.value).toLocaleString() + " " + (ch.unit ?? "");
+        html += '<div class="chal" data-url="https://cheevio.sylent.eu/?board&amp;among=challenge"><span class="em">' + esc(ch.emblem ?? "🏆") + "</span>" +
+          '<span class="body"><span class="k">Weekly challenge · ' + until(ch.end) + " left</span>" +
+          '<span class="name">' + esc(ch.name) + '</span><span class="s">You: ' + esc(value) + " this week</span></span>" +
+          (ch.rank ? '<span class="rank">#' + ch.rank + "</span>" : ch.member ? "" : '<span class="rank join">Join the group to rank</span>') + "</div>";
+      }
       if (v.note) html += '<p class="note">' + esc(v.note) + "</p>";
       if (v.next && v.next.length) {
         html += '<p class="next-title">Next locked</p><ul>';
         for (const a of v.next) {
           const c = bandColor(a.percent);
           const hidden = a.name === "Hidden achievement";
-          html += '<li data-url="' + esc(v.url) + '" style="border-left:3px solid ' + c +
-            ";box-shadow:0 0 16px " + c + '55;background:' + c + '0d">' +
-            (a.icon ? '<img src="' + esc(a.icon) + '">' : "") +
-            '<span class="star' + (a.hunted ? " hunted" : "") + '" data-appid="' + esc(v.appid) +
-            '" data-id="' + esc(a.id) + '">' + (a.hunted ? "★" : "☆") + "</span>" +
-            '<span class="body"><span class="name' + (hidden ? " hidden-name" : "") + '">' +
-            esc(a.name) + "</span>" +
-            (a.percent == null ? "" : '<span class="rare" style="color:' + c + '">' +
-              a.percent + "% of players have it</span>") +
-            "</span></li>";
+          html += '<li data-url="' + esc(v.url) + '">' + iconHtml(a.icon, c) +
+            '<span class="body"><span class="name' + (hidden ? " hidden-name" : "") + '">' + esc(a.name) + "</span>" +
+            (a.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(a.percent)) + "</span>") +
+            "</span>" + guideHtml(a.guide) + '<span class="star' + (a.hunted ? " hunted" : "") + '" data-appid="' + esc(v.appid) +
+            '" data-id="' + esc(a.id) + '" title="' + (a.hunted ? "Hunting: click to stop" : "Hunt it") + '">' + (a.hunted ? "★" : "☆") + "</span></li>";
         }
         html += "</ul>";
       }
@@ -196,8 +268,8 @@
     }
 
     function renderMini(v) {
-      if (v.state === "ready" && v.next && v.next.length) {
-        const a = v.next[0];
+      if (v.state === "ready" && (v.goal || (v.next && v.next.length))) {
+        const a = v.goal ?? v.next[0];
         barText.innerHTML = "<b>" + esc(v.gameName) + "</b> " + v.unlocked + "/" + v.total +
           " · " + (a.hunted ? "★ " : "") + esc(a.name) +
           (a.percent != null ? " (" + a.percent + "%)" : "");
@@ -227,13 +299,15 @@
           html = '<p class="note">' + esc(v.note || "No hunted achievements yet.") + "</p>";
         }
         for (const g of groups) {
-          html += '<p class="next-title">' + esc(g.name) + "</p><ul>";
+          html += '<section><p class="next-title">' + esc(g.name) + "</p><ul>";
           for (const a of g.items) {
-            html += '<li data-url="' + esc(a.url) + '">' +
-              '<span class="star hunted" data-appid="' + esc(a.appid) + '" data-id="' + esc(a.id) + '">★</span>' +
-              '<span class="body"><span class="name">' + esc(a.name) + "</span></span></li>";
+            html += '<li data-url="' + esc(a.url) + '" data-find="' + esc((a.name + " " + g.name).toLowerCase()) + '">' +
+              '<span class="body"><span class="name">' + esc(a.name) + "</span></span>" +
+              '<span class="pin' + (a.goal ? " on" : "") + '" data-appid="' + esc(a.appid) + '" data-id="' + esc(a.id) + '" title="' +
+              (a.goal ? "Current goal: click to unpin" : "Make it the current goal") + '">' + PIN + "</span>" +
+              '<span class="star hunted" data-appid="' + esc(a.appid) + '" data-id="' + esc(a.id) + '" title="Hunting: click to stop">★</span></li>';
           }
-          html += "</ul>";
+          html += "</ul></section>";
         }
       } else {
         const entries = v.entries ?? [];
@@ -244,18 +318,40 @@
           for (const u of entries) {
             const c = bandColor(u.percent);
             const when = new Date(u.time);
-            const stamp = when.toLocaleDateString() + " " +
-              String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0");
-            html += '<li data-url="' + esc(u.url) + '" style="border-left:3px solid ' + c + '">' +
+            // Today: the time; before: the day (short, so the row's line fits).
+            const stamp = when.toDateString() === new Date().toDateString()
+              ? String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0")
+              : when.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+            html += '<li data-url="' + esc(u.url) + '" data-appid="' + esc(u.appid) + '" data-find="' + esc((u.name + " " + u.game).toLowerCase()) + '">' + iconHtml(null, c, TROPHY) +
               '<span class="body"><span class="name">' + esc(u.name) + "</span>" +
-              '<span class="rare" style="color:' + c + '">' + esc(u.game) + " · " + stamp +
-              (u.percent != null ? " · " + u.percent + "% of players" : "") + "</span></span></li>";
+              '<span class="rare"><span style="color:' + c + '">' + esc(rarity(u.percent)) + "</span>" +
+              '<span style="color:var(--text-muted)">' + (u.percent != null ? " · " : "") + esc(u.game) + " · " + stamp + "</span></span></span></li>";
           }
           html += "</ul>";
         }
       }
-      view.innerHTML = html;
+      view.innerHTML = html + '<p class="note" id="none" hidden>Nothing found.</p>';
+      applyFind();
     }
+
+    // Search (and, in the history, This game): rows that don't match are hidden, and a hunt game with none left.
+    const find = document.getElementById("find");
+    let scope = "all", current = null;
+    function applyFind() {
+      const q = find.value.trim().toLowerCase();
+      let any = false;
+      view.querySelectorAll("li[data-find]").forEach((li) => {
+        const on = li.dataset.find.includes(q) && (scope === "all" || current == null || li.dataset.appid === String(current));
+        li.hidden = !on; any ||= on;
+      });
+      view.querySelectorAll("section").forEach((sec) => { sec.hidden = !sec.querySelector("li:not([hidden])"); });
+      const none = document.getElementById("none");
+      if (none) none.hidden = any || !view.querySelector("li[data-find]");
+    }
+    find.addEventListener("input", applyFind);
+    document.querySelectorAll("#scope .tab").forEach((t) => t.addEventListener("click", () => { scope = t.dataset.scope; applyScope(); applyFind(); }));
+    const applyScope = () => document.querySelectorAll("#scope .tab").forEach((t) => t.classList.toggle("active", t.dataset.scope === scope));
+    applyScope();
 
     let drawn = null;   // what was drawn last (which game or list)
     function render(v) {
@@ -280,9 +376,15 @@
         picker.hidden = true;
         if (v.persona) persona.textContent = v.persona;
       }
-      listMode = (v.state === "hunts" || v.state === "history") ? v.state : null;
-      document.getElementById("view-hunts").classList.toggle("active", listMode === "hunts");
-      document.getElementById("view-history").classList.toggle("active", listMode === "history");
+      const mode = (v.state === "hunts" || v.state === "history") ? v.state : null;
+      if (mode !== listMode) find.value = "";   // (another list: a search of its own)
+      listMode = mode;
+      current = v.current ?? null;
+      document.getElementById("tools").hidden = !listMode;
+      document.getElementById("scope").hidden = listMode !== "history" || current == null;
+      find.placeholder = listMode === "hunts" ? "Search hunts" : "Search unlocks";
+      document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === (listMode ?? "game")));
+      if (!listMode) document.getElementById("live").classList.toggle("on", v.state === "ready" || v.state === "loading");
       if (listMode) {
         mini.hidden = true;
         full.hidden = false;
@@ -295,6 +397,11 @@
         mini.hidden = true;
         full.hidden = false;
         renderFull(v);
+        if (v.welcome) view.insertAdjacentHTML("afterbegin", '<div class="welcome"><b>Welcome to Cheevio</b><div class="steps">' +
+          '<div class="st"><i>1</i>Start a Steam game. Your next achievements show up here.</div>' +
+          '<div class="st"><i>2</i><span>Press <kbd>' + esc(v.welcome) + '</kbd> to show or hide this window, even in a game.</span></div>' +
+          '<div class="st"><i>3</i>Cheevio waits in the tray, near the clock. Right-click it for more.</div>' +
+          '</div><button type="button" id="welcomed">Got it</button></div>');
       }
     }
 
@@ -302,6 +409,13 @@
     // game on cheevio.sylent.eu, the × buttons hide to the tray (bridge.js).
     document.addEventListener("click", (event) => {
       if (event.target.closest(".hide-btn")) { window.companion.hide(); return; }
+      if (event.target.closest("#welcomed")) { window.companion.welcomed(); return; }
+      const guide = event.target.closest("[data-guide]");
+      if (guide) { window.companion.open(guide.dataset.guide); return; }
+      const pin = event.target.closest(".pin[data-id]");
+      if (pin) { window.companion.toggleGoal(pin.dataset.appid, pin.dataset.id); return; }
+      const card = event.target.closest(".goal[data-url], .chal[data-url]");
+      if (card) { window.companion.open(card.dataset.url); return; }
       const star = event.target.closest(".star[data-id]");
       if (star) {
         window.companion.toggleHunt(star.dataset.appid, star.dataset.id);
@@ -332,14 +446,8 @@
       window.companion.setIdentity(event.target.value);
     });
 
-    // The header buttons switch between the game view, the hunt list and the history;
-    // clicking the active one goes back to the game view.
-    document.getElementById("view-hunts").addEventListener("click", () => {
-      window.companion.setView(listMode === "hunts" ? "game" : "hunts");
-    });
-    document.getElementById("view-history").addEventListener("click", () => {
-      window.companion.setView(listMode === "history" ? "game" : "history");
-    });
+    // The tabs switch between the game view, the hunt list and the history.
+    document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => window.companion.setView(t.dataset.view)));
 
     window.companion.onUpdate((v) => { fade = v.fade ?? 1; applyFade(); render(v); });
   </script>

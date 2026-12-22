@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <title>Cheevio menu</title>
   <!-- Geom, same as the website and the other windows. -->
-  <link href="https://fonts.googleapis.com/css2?family=Geom:ital,wght@0,300..900;1,300..900&display=swap" rel="stylesheet">
+  <link href="fonts/geom.css" rel="stylesheet">
   <style>
     :root { color-scheme: dark;
       /* The website's design tokens (cheevio/css/styles.css). */
@@ -36,7 +36,7 @@
   <div class="menu">
     <header>Cheevio</header>
     <div class="brand-line"></div>
-    <button data-action="show">Show companion <span class="hint">Ctrl+Alt+Shift+C</span></button>
+    <button data-action="show">Show companion <span class="hint" id="key"></span></button>
     <button data-action="site">Open cheevio.sylent.eu</button>
     <button data-action="settings">Settings…</button>
     <div class="sep"></div>
@@ -49,6 +49,7 @@
       const btn = event.target.closest("button[data-action]");
       if (btn) window.menu.action(btn.dataset.action);
     });
+    window.menu.onUpdate((v) => { document.getElementById("key").textContent = v.hotkey; });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") window.menu.close();
     });
