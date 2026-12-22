@@ -8,7 +8,7 @@ use std::path::PathBuf;
 const HK: u32 = 367520;
 fn at(day: u32, h: u32, m: u32) -> DateTime<Local> { Local.with_ymd_and_hms(2026, 12, day, h, m, 0).unwrap() }
 
-struct Fake { now: DateTime<Local>, toasts: Vec<String>, chimes: usize, jobs: Vec<Job>, defs: Vec<u32>, arts: Vec<u32>, synced: Vec<Value>, view: Value, states: Vec<String>, local: HashMap<String, HashMap<String, i64>>, left: Option<u64> }
+struct Fake { now: DateTime<Local>, toasts: Vec<String>, chimes: usize, jobs: Vec<Job>, defs: Vec<u32>, arts: Vec<u32>, synced: Vec<Value>, shared: Vec<Value>, friend_asks: Vec<(u32, bool)>, view: Value, states: Vec<String>, local: HashMap<String, HashMap<String, i64>>, left: Option<u64> }
 impl Host for Fake {
     fn now(&self) -> DateTime<Local> { self.now }
     fn popup(&mut self, text: &str, pop: Value) { assert!(pop["kind"].is_string() && pop["at"].is_string() && pop["url"].is_string()); self.toasts.push(text.into()); }
@@ -18,6 +18,8 @@ impl Host for Fake {
     fn ask_art(&mut self, appid: u32) { self.arts.push(appid); }
     fn sync(&mut self, _: &str, mine: Value) { self.synced.push(mine); }
     fn sign_out(&mut self, _: &str) {}
+    fn share_unlock(&mut self, _: &str, unlock: Value) { self.shared.push(unlock); }
+    fn ask_friends(&mut self, _: &str, appid: u32, have: bool) { self.friend_asks.push((appid, have)); }
     fn near_done(&self, _: &str) -> Vec<(Game, usize, usize)> { vec![(Game { appid: 620, name: "Portal 2".into() }, 47, 51)] }
     fn ask_defs(&mut self, appid: u32) { self.defs.push(appid); }
     fn view(&mut self, view: Value) { self.states.push(view["state"].as_str().unwrap().into()); self.view = view; }
@@ -35,7 +37,7 @@ fn folder(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
-fn fake() -> Fake { Fake { now: at(22, 15, 0), toasts: vec![], chimes: 0, jobs: vec![], defs: vec![], arts: vec![], synced: vec![], view: Value::Null, states: vec![], local: HashMap::new(), left: None } }
+fn fake() -> Fake { Fake { now: at(22, 15, 0), toasts: vec![], chimes: 0, jobs: vec![], defs: vec![], arts: vec![], synced: vec![], shared: vec![], friend_asks: vec![], view: Value::Null, states: vec![], local: HashMap::new(), left: None } }
 fn core(name: &str) -> Core<Fake> { Core::new(fake(), folder(name).join("companion-data.json")) }
 fn game() -> Option<Game> { Some(Game { appid: HK, name: "Hollow Knight".into() }) }
 fn defs() -> Vec<Def> { (0..63).map(|i| Def { id: format!("A{i}"), name: format!("Ach {i}"), description: format!("Do {i}"), percent: Some(90.0 - i as f64), hidden: i == 60, icon: None, unlocked_icon: None }).collect() }
@@ -248,4 +250,42 @@ fn kv(value: &Value) -> Vec<u8> {
     // Signed out on the site: signed out here.
     c.sync_came(None); assert!(c.settings().panel()["account"].is_null());
     let n = c.host.synced.len(); c.toggle_hunt(HK, "A3"); assert_eq!(c.host.synced.len(), n);
+}
+
+#[test] fn live_unlocks_friends_focus_the_week_and_the_recap() {
+    let mut c = core("live"); c.game_changed(game()); answer(&mut c, list(21));
+    c.host.local.insert("1".into(), local(22, at(22, 15, 1))); c.local_changed();
+    c.tick(); assert!(c.host.shared.is_empty() && c.host.friend_asks.is_empty()); // signed out: nothing told or asked
+    c.signed_in("tok", "Sylent");
+    c.host.now = at(22, 15, 10); c.host.local.insert("1".into(), local(23, at(22, 15, 9))); c.local_changed();
+    assert_eq!(c.host.shared, [json!({ "appid": HK, "id": "A22", "time": at(22, 15, 9).timestamp() })]);
+    // Friends: asked once a minute (who has which: the first time, then every tenth).
+    c.tick(); c.tick(); assert_eq!(c.host.friend_asks, [(HK, true)]);
+    c.host.now = at(22, 15, 12); c.tick(); assert_eq!(c.host.friend_asks, [(HK, true), (HK, false)]);
+    let now = c.host.now.timestamp_millis();
+    c.friends_came(HK, json!({ "unlocks": [{ "name": "Lukaz", "ach": "A62", "achName": "Ach 62", "icon": "https://x", "at": now }], "have": { "A62": ["Lukaz"] } }));
+    assert_eq!((c.host.view["friendNews"]["name"].clone(), c.host.view["next"][0]["friends"].clone()), (json!("Lukaz"), json!(["Lukaz"])));
+    c.friends_came(HK, json!({ "unlocks": [{ "name": "Lukaz", "ach": "A60", "achName": "Secret", "icon": "https://x", "at": now }] }));
+    assert_eq!(c.host.view["friendNews"]["achName"], "a hidden achievement"); // not spoiled
+    assert_eq!(c.host.view["next"][0]["friends"], json!(["Lukaz"])); // (who has which: kept from before)
+    c.friends_seen(); assert!(c.host.view["friendNews"].is_null());
+    c.set_setting("friendAlerts", json!(false)); c.friends_came(HK, json!({ "unlocks": [], "have": { "A62": ["Z"] } }));
+    assert!(c.host.view["next"][0]["friends"].is_null());
+    // Focus: the goal's time played since it was set.
+    c.toggle_goal(HK, "A40"); assert_eq!(c.host.view["goal"]["focusMs"], 0);
+    c.host.now = at(22, 15, 40); c.toggle_hunt(HK, "A50"); assert_eq!(c.host.view["goal"]["focusMs"], 28 * 60000);
+    // The week (Tuesday): 2 unlocks of 10, 6 days to go.
+    assert_eq!(c.host.view["week"], json!({ "done": 2, "goal": 10, "daysLeft": 6 }));
+    // The recap, once the game closes.
+    c.game_changed(None); answer(&mut c, list(21));
+    let r = c.host.view["recap"].clone();
+    assert_eq!((c.host.view["state"].clone(), r["got"].clone(), r["before"].clone(), r["after"].clone(), r["total"].clone(), r["played"].clone()),
+        (json!("idle"), json!(2), json!(21), json!(23), json!(63), json!("40m")));
+    c.close_recap(); assert!(c.host.view["recap"].is_null());
+    c.set_setting("weekGoal", json!(0)); c.refresh(); assert!(c.host.view["week"].is_null());
+}
+
+#[test] fn base64_pictures() {
+    assert_eq!(crate::base64("aGk="), Some(b"hi".to_vec())); assert_eq!(crate::base64("aGVsbG8"), Some(b"hello".to_vec()));
+    assert_eq!(crate::base64("YWJj"), Some(b"abc".to_vec())); assert_eq!(crate::base64("a$"), None);
 }

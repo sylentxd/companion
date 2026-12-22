@@ -180,6 +180,56 @@
     #bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
       white-space: nowrap; }
     #bar-text b { color: #f2f2f2; font-weight: 600; }
+    /* Focus (the goal) in the mini bar: its picture, what to do, and the time on it. */
+    #bar .fo-ic { width: 24px; height: 24px; border-radius: 5px; flex: none; }
+    #bar .tm { font-weight: 600; color: var(--perfect); font-variant-numeric: tabular-nums; flex: none; }
+    /* Friends: who has it (under an achievement), and their latest unlock here (a card on top). */
+    .fr { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 11px; color: var(--text-muted); white-space: normal; }
+    .avs { display: flex; flex: none; }
+    .av { width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; font-size: 9px; font-weight: 700; color: #fff;
+      border: 1.5px solid #0b0b0b; margin-left: -5px; }
+    .av:first-child { margin-left: 0; }
+    .friend { margin: 10px 10px 0; padding: 9px 11px; border-radius: 12px; background: #0f0f0f; border: 1px solid #23402f;
+      display: flex; gap: 10px; align-items: center; }
+    .friend img, .friend .ph { width: 34px; height: 34px; border-radius: 6px; flex: none; background: #151515; }
+    .friend .body { flex: 1; min-width: 0; font-size: 12px; color: #cfcfcf; line-height: 1.35; }
+    .friend .body b { color: #fff; }
+    .friend .k { display: block; font-size: 10px; color: #7dd3a8; letter-spacing: .08em; text-transform: uppercase; font-weight: 600; }
+    .x { width: 22px; height: 22px; border-radius: 50%; border: none; background: none; color: #6b6b6b; cursor: pointer; font-size: 14px; flex: none; }
+    .x:hover { color: var(--text); background: #1a1a1a; }
+    /* The weekly goal's ring. */
+    .week { display: flex; align-items: center; gap: 10px; margin: 12px 10px 0; padding: 9px 12px; border-radius: 12px;
+      background: #0f0f0f; border: 1px solid #191919; }
+    .week svg { width: 40px; height: 40px; flex: none; }
+    .week .body { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+    .week .k { font-size: 10px; letter-spacing: .09em; text-transform: uppercase; color: #6b6b6b; font-weight: 600; }
+    .week .n { font-weight: 600; font-size: 13px; }
+    .week .s { font-size: 11px; color: var(--text-muted); }
+    /* The last session's recap (no game running). */
+    .recap { margin: 12px 10px 0; border-radius: 14px; overflow: hidden; border: 1px solid #2a2a2a; background: #0f0f0f; }
+    .recap .top { position: relative; height: 78px; background: #151515 center / cover; }
+    .recap .top::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent, #0f0f0f); }
+    .recap .top span { position: absolute; left: 12px; bottom: 8px; z-index: 1; font-size: 10px; letter-spacing: .09em; text-transform: uppercase;
+      color: var(--perfect); font-weight: 700; }
+    .recap .in { padding: 4px 12px 12px; }
+    .recap h4 { margin: 0 0 8px; font-size: 15px; }
+    .recap .st { display: flex; gap: 8px; margin-bottom: 10px; }
+    .recap .st div { flex: 1; background: #151515; border-radius: 10px; padding: 7px 8px; text-align: center; }
+    .recap .st b { display: block; font-size: 15px; }
+    .recap .st small { font-size: 10px; color: #8a8a8a; }
+    .recap .ics { display: flex; gap: 6px; margin-bottom: 10px; }
+    .recap .ics img { width: 30px; height: 30px; border-radius: 6px; box-shadow: 0 0 0 1.5px var(--perfect); }
+    .recap .btns { display: flex; gap: 8px; }
+    .recap button { flex: 1; border-radius: 9px; padding: 7px; font: 600 12px Geom, sans-serif; border: 1px solid #2a2a2a; background: #151515;
+      color: #ddd; cursor: pointer; }
+    .recap button.go { background: linear-gradient(90deg, #aa0030, #ff5c86); border: none; color: #fff; }
+    /* Focus: the target on an achievement makes it the goal (the goal card's: stops it). */
+    .aim { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #2a2a2a; background: #151515; color: #8a8a8a;
+      display: grid; place-items: center; flex: none; cursor: pointer; }
+    .aim:hover { color: var(--text); }
+    .aim.on { color: #fff; background: #aa0030; border-color: var(--perfect); }
+    .aim svg { width: 12px; height: 12px; }
+    .goal .tm { font-variant-numeric: tabular-nums; }
   </style>
 </head>
 <body>
@@ -241,6 +291,41 @@
         '" title="' + (a.memo ? "Change your note" : "Add a note") + '">' + PEN + "</span>";
     }
     const PIN = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15 3l6 6-3 1-4 4 1 5-2 2-4-5-5 5-1-1 5-5-5-4 2-2 5 1 4-4z"/></svg>';
+    const AIM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>';
+    const aimHtml = (appid, a, on) => '<span class="aim' + (on ? " on" : "") + '" data-appid="' + esc(appid) + '" data-id="' + esc(a.id) +
+      '" title="' + (on ? "Focused: click to stop" : "Focus on this one") + '">' + AIM + "</span>";
+    // Friends who have it: their first letters, and their names.
+    const AV_COLORS = ["#7a3cff", "#2d8f5a", "#c2410c", "#0e7490", "#be185d", "#4d7c0f"];
+    function friendsHtml(names) {
+      if (!names || !names.length) return "";
+      const color = (n) => AV_COLORS[[...n].reduce((s, c) => s + c.codePointAt(0), 0) % AV_COLORS.length];
+      const avs = names.slice(0, 3).map((n) => '<span class="av" style="background:' + color(n) + '">' + esc([...n][0].toUpperCase()) + "</span>").join("");
+      const said = names.length === 1 ? names[0] + " has it" : names.length === 2 ? names[0] + " and " + names[1] + " have it"
+        : names[0] + ", " + names[1] + " and " + (names.length - 2) + " more have it";
+      return '<span class="fr"><span class="avs">' + avs + "</span>" + esc(said) + "</span>";
+    }
+    // The weekly goal: a ring of unlocks this week.
+    function weekHtml(w) {
+      if (!w) return "";
+      const c = 2 * Math.PI * 16, d = c * Math.min(1, w.done / w.goal), done = w.done >= w.goal;
+      const left = w.goal - w.done;
+      return '<div class="week"><svg viewBox="0 0 40 40"><defs><linearGradient id="wg"><stop offset="0" stop-color="#aa0030"/><stop offset="1" stop-color="#ff5c86"/></linearGradient></defs>' +
+        '<circle cx="20" cy="20" r="16" fill="none" stroke="#262626" stroke-width="5"/>' +
+        '<circle cx="20" cy="20" r="16" fill="none" stroke="url(#wg)" stroke-width="5" stroke-linecap="round" stroke-dasharray="' + d.toFixed(1) + " " + c.toFixed(1) + '" transform="rotate(-90 20 20)"/>' +
+        '<text x="20" y="24" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">' + w.done + "</text></svg>" +
+        '<span class="body"><span class="k">This week</span><span class="n">' + w.done + " of " + w.goal + " unlocks</span>" +
+        '<span class="s">' + (done ? "Goal reached. Nice!" : left + " more " + (w.daysLeft <= 1 ? "today" : "by Sunday")) + "</span></span></div>";
+    }
+    // Time on the goal: counts on from the view's moment while the game runs.
+    const clock = (ms) => { const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+      return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); };
+    const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? "just now" : m + " min ago"; };
+    let focusBase = null;   // { ms, at }: the goal's time when the view was made
+    setInterval(() => {
+      if (!focusBase) return;
+      const text = clock(focusBase.ms + Math.max(0, Date.now() - focusBase.at));
+      document.querySelectorAll("[data-focus]").forEach((el) => { el.textContent = text; });
+    }, 1000);
     const guideHtml = (url) => url ? '<button class="guide" data-guide="' + esc(url) + '" title="How? Steam guides">?</button>' : "";
     // How long until a moment (Unix seconds): "3d", "5h".
     const until = (end) => { const h = Math.max(0, (end * 1000 - Date.now()) / 3600000); return h >= 24 ? Math.ceil(h / 24) + "d" : Math.ceil(h) + "h"; };
@@ -259,7 +344,20 @@
 
     function renderFull(v) {
       if (v.state === "idle") {
-        let html = '<p class="note">' + esc(v.note || "No game running.") + "</p>";
+        focusBase = null;
+        let html = "";
+        lastRecap = v.recap ?? null;
+        if (v.recap) {
+          const r = v.recap;
+          const header = r.header || "https://cdn.akamai.steamstatic.com/steam/apps/" + r.appid + "/header.jpg";
+          html += '<div class="recap"><div class="top" style="background-image:url(\'' + esc(header) + '\')"><span>Session over</span></div><div class="in">' +
+            "<h4>" + esc(r.game) + '</h4><div class="st"><div><b>' + esc(r.played) + "</b><small>played</small></div>" +
+            "<div><b>+" + r.got + "</b><small>unlocked</small></div>" +
+            "<div>" + progressStat(r).map(([tag, text]) => "<" + tag + ">" + esc(text) + "</" + tag + ">").join("") + "</div></div>" +
+            (r.icons.length ? '<div class="ics">' + r.icons.map((i) => '<img src="' + esc(i) + '" alt="">').join("") + "</div>" : "") +
+            '<div class="btns"><button type="button" id="recap-close">Close</button><button type="button" class="go" id="recap-save">Save image</button></div></div></div>';
+        }
+        html += weekHtml(v.week) + '<p class="note">' + esc(v.note || "No game running.") + "</p>";
         if (v.play && v.play.length) {
           html += '<p class="next-title">Play next · closest to 100%</p><div class="play">';
           for (const g of v.play) {
@@ -287,17 +385,27 @@
       // Ready: the game's cover art with its name and progress on it, then the next locked ones.
       // (The helper's answer when it has come: newer games keep theirs elsewhere; the usual address till then.)
       const bannerUrl = v.header || "https://cdn.akamai.steamstatic.com/steam/apps/" + v.appid + "/header.jpg";
-      let html = '<div class="banner" data-drag>' +
+      focusBase = v.goal ? { ms: v.goal.focusMs ?? 0, at: v.at ?? Date.now() } : null;
+      let html = "";
+      if (v.friendNews) {
+        const f = v.friendNews;
+        html += '<div class="friend">' + (f.icon ? '<img src="' + esc(f.icon) + '" alt="">' : '<span class="ph"></span>') +
+          '<span class="body"><span class="k">Friend · ' + esc(ago(f.at)) + "</span><b>" + esc(f.name) + "</b> unlocked <b>" + esc(f.achName) + "</b></span>" +
+          '<button type="button" class="x" id="friend-x" title="Close">×</button></div>';
+      }
+      html += '<div class="banner" data-drag>' +
         '<img class="banner-img" src="' + bannerUrl + '" alt="">' +
         '<div class="banner-text"><p class="game">' + esc(v.gameName) + "</p>" + progressHtml(v) + "</div></div>";
       const left = Math.max(0, v.total - v.unlocked);
       html += '<p class="meta"><span>Playing now · ' + esc(v.playedToday) + " today</span>" +
         (v.total ? "<span>" + (left ? left + " left" : "") + "</span>" : "") + "</p>";
+      html += weekHtml(v.week);
       if (v.goal) {
         const g = v.goal, c = bandColor(g.percent);
-        html += '<div class="goal" data-url="' + esc(v.url) + '">' + PIN + '<span class="body"><span class="k">Current goal</span>' +
+        html += '<div class="goal" data-url="' + esc(v.url) + '">' + PIN + '<span class="body"><span class="k">Focus · <span class="tm" data-focus>' + clock(g.focusMs ?? 0) + "</span></span>" +
           '<span class="name' + (g.name === "Hidden achievement" ? " hidden-name" : "") + '">' + esc(g.name) + "</span>" +
-          (g.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(g.percent)) + "</span>") + aboutHtml(g) + "</span>" + guideHtml(g.guide) + "</div>";
+          (g.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(g.percent)) + "</span>") + aboutHtml(g) + friendsHtml(g.friends) + "</span>" +
+          aimHtml(v.appid, g, true) + guideHtml(g.guide) + "</div>";
       }
       if (v.challenge) {
         const ch = v.challenge;
@@ -316,7 +424,7 @@
           html += '<li data-url="' + esc(v.url) + '">' + iconHtml(a.icon, c) +
             '<span class="body"><span class="name' + (hidden ? " hidden-name" : "") + '">' + esc(a.name) + "</span>" +
             (a.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(a.percent)) + "</span>") +
-            aboutHtml(a) + "</span>" + penHtml(v.appid, a) + guideHtml(a.guide) + '<span class="star' + (a.hunted ? " hunted" : "") + '" data-appid="' + esc(v.appid) +
+            aboutHtml(a) + friendsHtml(a.friends) + "</span>" + penHtml(v.appid, a) + aimHtml(v.appid, a, false) + guideHtml(a.guide) + '<span class="star' + (a.hunted ? " hunted" : "") + '" data-appid="' + esc(v.appid) +
             '" data-id="' + esc(a.id) + '" title="' + (a.hunted ? "Hunting: click to stop" : "Hunt it") + '">' + (a.hunted ? "★" : "☆") + "</span></li>";
         }
         html += "</ul>";
@@ -325,7 +433,17 @@
     }
 
     function renderMini(v) {
-      if (v.state === "ready" && (v.goal || (v.next && v.next.length))) {
+      bar.querySelectorAll(".tm").forEach((el) => el.remove());
+      focusBase = null;
+      if (v.state === "ready" && v.goal) {
+        // Focus: only the goal, what to do, and the time on it.
+        const g = v.goal, icon = g.icon || g.unlockedIcon;
+        focusBase = { ms: g.focusMs ?? 0, at: v.at ?? Date.now() };
+        barText.innerHTML = (icon ? '<img class="fo-ic" src="' + esc(icon) + '" alt="" style="vertical-align:middle;margin-right:6px">' : "") +
+          "<b>" + esc(g.name) + "</b>" + (g.desc ? " · " + esc(g.desc) : "");
+        barText.insertAdjacentHTML("afterend", '<span class="tm" data-focus>' + clock(g.focusMs ?? 0) + "</span>");
+        bar.dataset.url = v.url;
+      } else if (v.state === "ready" && v.next && v.next.length) {
         const a = v.goal ?? v.next[0];
         barText.innerHTML = "<b>" + esc(v.gameName) + "</b> " + v.unlocked + "/" + v.total +
           " · " + (a.hunted ? "★ " : "") + esc(a.name) +
@@ -469,6 +587,11 @@
       if (event.target.closest("#welcomed")) { window.companion.welcomed(); return; }
       const guide = event.target.closest("[data-guide]");
       if (guide) { window.companion.open(guide.dataset.guide); return; }
+      if (event.target.closest("#friend-x")) { window.companion.friendsSeen(); return; }
+      if (event.target.closest("#recap-close")) { window.companion.closeRecap(); return; }
+      if (event.target.closest("#recap-save")) { saveRecap(event.target.closest("#recap-save")); return; }
+      const aim = event.target.closest(".aim[data-id]");
+      if (aim) { window.companion.toggleGoal(aim.dataset.appid, aim.dataset.id); return; }
       const pin = event.target.closest(".pin[data-id]");
       if (pin) { window.companion.toggleGoal(pin.dataset.appid, pin.dataset.id); return; }
       // A note: the pencil opens a box under the row; Save (or Enter) keeps it, empty takes it away.
@@ -514,6 +637,67 @@
 
     // The tabs switch between the game view, the hunt list and the history.
     document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => window.companion.setView(t.dataset.view)));
+
+    // The recap as a picture to share (1200×630): drawn here, kept by the app in Pictures\Cheevio Companion.
+    let lastRecap = null;
+    // The recap's progress: what the session added (big), and from where to where (small).
+    function progressStat(r) {
+      const pct = (n) => Math.floor((n / r.total) * 100) + "%";
+      if (!r.total) return [["b", "–"], ["small", "progress"]];
+      if (!r.got) return [["b", pct(r.after)], ["small", "progress"]];
+      const gain = ((r.after - r.before) / r.total) * 100;
+      return [["b", "+" + (gain < 1 ? gain.toFixed(1) : Math.round(gain)) + "%"], ["small", pct(r.before) + " → " + pct(r.after)]];
+    }
+    const loadImage = (src) => new Promise((done) => {
+      if (!src) return done(null);
+      const img = new Image();
+      img.crossOrigin = "anonymous";   // (without it the picture couldn't be saved)
+      img.onload = () => done(img);
+      img.onerror = () => done(null);
+      img.src = src;
+    });
+    async function drawRecap(r, withPictures) {
+      const W = 1200, H = 630, cv = document.createElement("canvas");
+      cv.width = W; cv.height = H;
+      const g = cv.getContext("2d");
+      g.fillStyle = "#0b0b0b"; g.fillRect(0, 0, W, H);
+      const header = withPictures ? await loadImage(r.header || "https://cdn.akamai.steamstatic.com/steam/apps/" + r.appid + "/header.jpg") : null;
+      if (header) {
+        const h = W * header.height / header.width;
+        g.drawImage(header, 0, 0, W, h);
+        const fade = g.createLinearGradient(0, 0, 0, 340);
+        fade.addColorStop(0, "rgba(11,11,11,0.15)"); fade.addColorStop(1, "#0b0b0b");
+        g.fillStyle = fade; g.fillRect(0, 0, W, Math.max(h, 340));
+      }
+      g.fillStyle = "#ff5c86"; g.font = "700 22px Geom, sans-serif"; g.fillText("SESSION RECAP", 60, 250);
+      g.fillStyle = "#fff"; g.font = "700 56px Geom, sans-serif"; g.fillText(r.game, 60, 315, W - 120);
+      const stats = [[r.played, "played"], ["+" + r.got, "unlocked"], progressStat(r).map(([, text]) => text)];
+      stats.forEach(([big, small], i) => {
+        const x = 60 + i * 365;
+        g.fillStyle = "#151515"; g.beginPath(); g.roundRect(x, 355, 345, 120, 18); g.fill();
+        g.fillStyle = "#fff"; g.font = "700 44px Geom, sans-serif"; g.textAlign = "center"; g.fillText(big, x + 172, 420, 320);
+        g.fillStyle = "#8a8a8a"; g.font = "500 22px Geom, sans-serif"; g.fillText(small, x + 172, 455);
+        g.textAlign = "left";
+      });
+      const icons = withPictures ? await Promise.all(r.icons.map(loadImage)) : [];
+      icons.filter(Boolean).forEach((img, i) => {
+        const x = 60 + i * 76;
+        g.save(); g.beginPath(); g.roundRect(x, 505, 64, 64, 10); g.clip(); g.drawImage(img, x, 505, 64, 64); g.restore();
+        g.strokeStyle = "#ff5c86"; g.lineWidth = 3; g.beginPath(); g.roundRect(x, 505, 64, 64, 10); g.stroke();
+      });
+      g.fillStyle = "#6b6b6b"; g.font = "500 20px Geom, sans-serif"; g.textAlign = "right";
+      g.fillText("Cheevio Companion · " + new Date().toLocaleDateString(), W - 60, 595);
+      return cv.toDataURL("image/png");   // (throws when a picture didn't allow it)
+    }
+    async function saveRecap(button) {
+      if (!lastRecap) return;
+      button.disabled = true;
+      let png;
+      try { png = await drawRecap(lastRecap, true); } catch { png = await drawRecap(lastRecap, false); }
+      window.companion.saveRecap(lastRecap.game, png);
+      button.textContent = "Saved";
+      setTimeout(() => { button.disabled = false; button.textContent = "Save image"; }, 2000);
+    }
 
     // While a note is being written, what comes in waits (drawing would throw the typing away).
     let editing = null, waiting = null;

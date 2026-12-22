@@ -121,6 +121,11 @@
             <button type="button" class="seg-btn" data-value="medium">Medium</button>
             <button type="button" class="seg-btn" data-value="large">Large</button>
           </span></div>
+        <div class="row"><span class="lbl">Weekly goal<span class="hint">Unlocks to aim for each week</span></span>
+          <select data-key="weekGoal" title="Weekly goal">
+            <option value="0">Off</option><option value="5">5</option><option value="10">10</option><option value="15">15</option>
+            <option value="20">20</option><option value="30">30</option><option value="50">50</option><option value="100">100</option>
+          </select></div>
       </div>
 
       <h2>Alerts</h2>
@@ -159,6 +164,8 @@
         <div class="row"><span class="lbl"><span id="acct-title">Cheevio account</span><span class="hint" id="acct-hint">Sync stars, goals and notes with the website</span></span>
           <button type="button" class="key" id="acct-cancel" hidden>Cancel</button>
           <button type="button" class="key" id="acct"></button></div>
+        <div class="row" id="friends-row" hidden><label><span class="lbl">Friend alerts<span class="hint">What friends unlock in your game</span></span>
+          <input type="checkbox" class="switch" data-key="friendAlerts"></label></div>
       </div>
 
       <div id="sw-group" hidden>
@@ -176,7 +183,7 @@
     // The panel talks to the app over bridge.js: get the state, send
     // changes, receive fresh state (also when something else changed a setting).
     // Hour dropdowns (0–23) for the quiet hours.
-    document.querySelectorAll("select[data-key]").forEach((sel) => {
+    document.querySelectorAll("select.quiet-hour").forEach((sel) => {
       for (let h = 0; h < 24; h++) {
         const opt = document.createElement("option");
         opt.value = String(h);
@@ -241,6 +248,7 @@
       document.getElementById("fade-row").classList.toggle("off", !s.autoFade);
       // The quiet-hours clock only means something while quiet hours are on.
       document.querySelectorAll("select.quiet-hour").forEach((el) => { el.disabled = !s.quietHours; });
+      document.getElementById("friends-row").hidden = !s.account;
       // The Cheevio account: signed out (Sign in), waiting for the site (its code), or signed in (Sign out).
       const acct = document.getElementById("acct"), hint = document.getElementById("acct-hint");
       signingIn = s.signingIn;

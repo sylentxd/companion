@@ -33,7 +33,7 @@ const KEPT_HIDDEN: Duration = Duration::from_secs(60); // a hidden window is rea
 enum Msg {
     Tick, Game(Option<steam::Game>), Local,
     Answer(u64, Result<Answer, AskError>), Defs(u32, Vec<Def>), Challenge(String, Value), Art(u32, String),
-    SignedIn(String, String), Synced(Option<Value>), Signing,
+    SignedIn(String, String), Synced(Option<Value>), Signing, Friends(u32, Value),
     Page { window: String, action: String, value: Value },
     Toggle, Show, Menu, Moved, Hide(&'static str), Quit,
 }
@@ -276,6 +276,19 @@ impl Host for Desk {
             Err(_) => {} // (offline: the next sync)
         });
     }
+    fn share_unlock(&mut self, token: &str, unlock: Value) {
+        let token = token.to_string();
+        std::thread::spawn(move || match helper::account("app-unlock", &unlock, Some(&token)) {
+            Ok((200, _)) | Err(_) => {} // (offline: it just isn't live news)
+            Ok((status, answer)) => log(&format!("share unlock: {status} {}", answer["error"])),
+        });
+    }
+    fn ask_friends(&mut self, token: &str, appid: u32, have: bool) {
+        let (bus, token) = (self.bus.clone(), token.to_string());
+        std::thread::spawn(move || if let Ok((200, answer)) = helper::account("app-friends", &json!({ "appid": appid, "have": have }), Some(&token)) {
+            let _ = bus.send(Msg::Friends(appid, answer));
+        });
+    }
     fn sign_out(&mut self, token: &str) {
         let token = token.to_string();
         std::thread::spawn(move || { let _ = helper::account("logout", &json!({}), Some(&token)); });
@@ -456,6 +469,31 @@ fn chime() -> Vec<u8> {
     wav
 }
 
+/// A session recap's picture (the page draws it: a PNG as a data: link), kept in Pictures\Cheevio Companion and shown there.
+fn save_picture(app: &AppHandle, name: &str, png: &str) {
+    let Some(bytes) = png.strip_prefix("data:image/png;base64,").and_then(base64).filter(|b| b.starts_with(b"\x89PNG")) else { return };
+    let Ok(folder) = app.path().picture_dir().map(|dir| dir.join("Cheevio Companion")) else { return };
+    // (A file name: only what Windows allows, and the moment, so none is written over.)
+    let name: String = name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { ' ' }).take(60).collect();
+    let file = folder.join(format!("{} {}.png", name.trim(), chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));
+    match std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&file, bytes)) {
+        Ok(()) => { let _ = std::process::Command::new("explorer").arg(format!("/select,{}", file.display())).spawn(); }
+        Err(error) => log(&format!("recap picture: {error}")),
+    }
+}
+
+/// Standard base64 (no line breaks), or None.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| match c { b'A'..=b'Z' => Some(c - b'A'), b'a'..=b'z' => Some(c - b'a' + 26), b'0'..=b'9' => Some(c - b'0' + 52), b'+' => Some(62), b'/' => Some(63), _ => None };
+    let text = text.trim_end_matches('=').as_bytes();
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    for chunk in text.chunks(4) {
+        let n = chunk.iter().try_fold(0u32, |n, &c| Some(n << 6 | value(c)? as u32))? << (6 * (4 - chunk.len()));
+        out.extend(&n.to_be_bytes()[1..chunk.len()]);
+    }
+    Some(out)
+}
+
 /// Open one of the web pages this app links to, in the default browser.
 fn open_link(url: &str) {
     // (Steam's guides: the "?" on an achievement, core.rs: guide.)
@@ -582,6 +620,7 @@ fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
         match msg {
             Msg::Tick => {
                 if looked.elapsed() >= LOOK_EVERY { looked = Instant::now(); core.refresh(); core.sync(); }
+                core.tick();
                 core.host.tidy();
                 // Where it was dragged, once it has stopped moving.
                 if core.host.moved_at.is_some_and(|at| at.elapsed() > Duration::from_millis(800)) {
@@ -605,6 +644,7 @@ fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
                 core.signed_in(&token, &name);
             }
             Msg::Synced(theirs) => core.sync_came(theirs),
+            Msg::Friends(appid, answer) => core.friends_came(appid, answer),
             Msg::Signing => { let settings = core.settings().clone(); core.host.settings_changed("", &settings); }
             Msg::Moved => core.host.moved_at = Some(Instant::now()),
             Msg::Hide(label) => core.host.hide(label),
@@ -684,6 +724,9 @@ fn page(core: &mut Core<Desk>, window: &str, action: &str, value: Value, bus: &B
             if let (Some(appid), Some(id)) = (appid, value["id"].as_str()) { core.set_note(appid, id, value["text"].as_str().unwrap_or("")); }
         }
         ("companion", "settings") => core.host.open_settings(),
+        ("companion", "friends-seen") => core.friends_seen(),
+        ("companion", "recap-close") => core.close_recap(),
+        ("companion", "recap-save") => save_picture(&core.host.app, value["name"].as_str().unwrap_or("Cheevio"), value["png"].as_str().unwrap_or("")),
         ("settings", "set") if value["key"] == "startWithWindows" => {
             let on = value["value"] == true;
             startup::set(on);

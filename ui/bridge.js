@@ -21,6 +21,9 @@
     setView: (mode) => send("view", mode),
     welcomed: () => send("welcomed"),
     setNote: (appid, id, text) => send("note", { appid, id, text }),
+    friendsSeen: () => send("friends-seen"),
+    closeRecap: () => send("recap-close"),
+    saveRecap: (name, png) => send("recap-save", { name, png }),
   };
   window.settings = {
     onUpdate: (callback) => on("update", callback),

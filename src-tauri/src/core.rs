@@ -4,7 +4,7 @@
 //! meanwhile; its answer comes back to `answered`, and one that no longer fits is dropped.
 
 use crate::steam::{Game, Identity};
-use chrono::{DateTime, Local, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,6 +16,11 @@ const HISTORY_SHOWN: usize = 300; // (searchable in the window)
 const CHALLENGE_EVERY_MS: i64 = 30 * 60 * 1000; // the weekly challenge, asked again after this
 const KEEP_MS: i64 = 30 * 24 * 3600 * 1000; // sessions and unlocks are kept 30 days
 const EARLY_MS: i64 = 10 * 60 * 1000;       // an unlock dated up to this long before the session is still its own (clocks differ)
+const FRIENDS_EVERY_MS: i64 = 60 * 1000;    // friends' news in the game running, asked again after this
+const FRIENDS_HAVE_EVERY: u32 = 10;         // ...and who of them has which, every this many asks (it changes slowly)
+const FRIEND_NEWS_MS: i64 = 10 * 60 * 1000; // a friend's unlock is news this long
+const SHARED_MAX: usize = 5;                // unlocks told to the account at once, at most (a game can hand out dozens)
+const RECAP_ICONS: usize = 6;               // pictures of what was unlocked, on the session recap
 
 #[derive(Clone, Debug)]
 pub struct Ach { pub id: String, pub name: String, pub percent: Option<f64>, pub achieved: bool, pub time: i64 }
@@ -52,6 +57,10 @@ pub trait Host {
     fn sign_out(&mut self, token: &str);
     /// A game's header picture, from the Cheevio helper (art_came).
     fn ask_art(&mut self, appid: u32);
+    /// A new unlock, told to the Cheevio account: the site's "Just unlocked" (Steam's answer still counts it, as ever).
+    fn share_unlock(&mut self, token: &str, unlock: Value);
+    /// What friends did in this game lately (`have`: and who has which): `friends_came` gets it.
+    fn ask_friends(&mut self, token: &str, appid: u32, have: bool);
     /// The installed games this account has started but not finished, closest to 100% first: (game, unlocked, total).
     fn near_done(&self, accountid: &str) -> Vec<(Game, usize, usize)>;
     /// A game's achievements, for the hunt list; `defs_came` gets them.
@@ -83,6 +92,7 @@ struct Data {
     notes: BTreeMap<String, String>, // the player's own notes: "appid:id" -> text
     changed_at: i64, // when the hunts, goals or notes last changed (ms): the newer copy wins a sync
     account: Option<Account>, // the Cheevio account they sync with
+    focus_since: BTreeMap<String, i64>, // when each game's goal was set (ms): the focus timer counts play since
     settings: Settings,
 }
 
@@ -121,7 +131,7 @@ pub struct Settings(Map<String, Value>);
 
 impl Settings {
     pub fn flag(&self, key: &str) -> bool {
-        self.0.get(key).and_then(Value::as_bool).unwrap_or(matches!(key, "quietHours" | "autoFade"))
+        self.0.get(key).and_then(Value::as_bool).unwrap_or(matches!(key, "quietHours" | "autoFade" | "friendAlerts"))
     }
     fn hour(&self, key: &str) -> u32 {
         let usual = if key == "quietFrom" { 23 } else { 8 };
@@ -138,6 +148,8 @@ impl Settings {
     pub fn screen(&self) -> &str { self.text("screen").unwrap_or("") }
     /// The show/hide key (main.rs: bind).
     pub fn hotkey(&self) -> &str { self.text("hotkey").filter(|k| hotkey_fits(k)).unwrap_or("F8") }
+    /// Unlocks to aim for each week (0: no weekly goal).
+    pub fn week_goal(&self) -> u64 { self.0.get("weekGoal").and_then(Value::as_u64).map_or(10, |n| n.min(500)) }
     pub fn size(&self) -> &str { self.0.get("size").and_then(Value::as_str).filter(|s| ["small", "large"].contains(s)).unwrap_or("medium") }
     /// Where the window was left (as Windows scales it).
     pub fn pos(&self) -> Option<(f64, f64)> {
@@ -153,12 +165,14 @@ impl Settings {
             "showOnStart": self.flag("showOnStart"), "clickThrough": self.flag("clickThrough"),
             "autoFade": self.flag("autoFade"), "fadeLevel": self.fade_level(), "miniMode": self.flag("miniMode"),
             "sound": self.flag("sound"), "tone": self.tone(), "volume": self.volume(), "popupAt": self.popup_at(), "size": self.size(),
-            "hotkey": self.hotkey(), "screen": self.screen(), "version": env!("CARGO_PKG_VERSION"), "account": self.text("accountName") })
+            "hotkey": self.hotkey(), "screen": self.screen(), "version": env!("CARGO_PKG_VERSION"), "account": self.text("accountName"),
+            "weekGoal": self.week_goal(), "friendAlerts": self.flag("friendAlerts") })
     }
     /// Whether this is a value the setting can have.
     fn fits(key: &str, value: &Value) -> bool {
         match key {
-            "quietHours" | "showOnStart" | "clickThrough" | "autoFade" | "miniMode" | "sound" => value.is_boolean(),
+            "quietHours" | "showOnStart" | "clickThrough" | "autoFade" | "miniMode" | "sound" | "friendAlerts" => value.is_boolean(),
+            "weekGoal" => value.as_u64().is_some_and(|n| n <= 500),
             "quietFrom" | "quietTo" => value.as_u64().is_some_and(|h| h < 24),
             "fadeLevel" => value.is_number(),
             "size" => value.is_string(),
@@ -234,6 +248,11 @@ pub struct Core<H: Host> {
     // Each game's header picture (None: asked, no answer yet). Newer games keep it under a hashed folder
     // that only the Steam store knows; the helper asks the store.
     arts: HashMap<u32, Option<String>>,
+    friends: Option<(u32, Value)>,    // friends' news in a game (the account's app-friends answer), and who has which
+    friends_asked: Option<i64>,       // when it was asked last (ms)
+    friends_asks: u32,                // asks since the game started (who has which: every FRIENDS_HAVE_EVERY)
+    friends_seen: i64,                // friends' news up to here was closed (ms)
+    recap: Option<Value>,             // the last session's recap, till it's closed or another game starts
 }
 
 /// Steam's guides for a game, searched for an achievement's name (none: the game's guides).
@@ -252,7 +271,8 @@ impl<H: Host> Core<H> {
     pub fn new(host: H, file: PathBuf) -> Self {
         let (store, data) = Store::open(file);
         let mut core = Core { host, store, data, identities: vec![], identity: None, running: None, session: None, looked_at: None,
-            known: None, list: None, defs: HashMap::new(), renewed: None, pending: None, jobs: 0, mode: Mode::Game, game_view: Value::Null, challenge: None, challenge_asked: None, arts: HashMap::new() };
+            known: None, list: None, defs: HashMap::new(), renewed: None, pending: None, jobs: 0, mode: Mode::Game, game_view: Value::Null, challenge: None, challenge_asked: None, arts: HashMap::new(),
+            friends: None, friends_asked: None, friends_asks: 0, friends_seen: 0, recap: None };
         core.find_identity();
         core
     }
@@ -278,7 +298,11 @@ impl<H: Host> Core<H> {
 
     // --- From outside: Steam, the clock, the windows ---
 
-    pub fn game_changed(&mut self, game: Option<Game>) { self.running = game; self.refresh(); }
+    pub fn game_changed(&mut self, game: Option<Game>) {
+        (self.friends_asked, self.friends_asks) = (None, 0); // (another game: its friends' news at once)
+        self.running = game;
+        self.refresh();
+    }
 
     /// Look at things now: a game that closed first gets its last look, for what was unlocked right before.
     pub fn refresh(&mut self) {
@@ -348,15 +372,19 @@ impl<H: Host> Core<H> {
         if let Some(at) = hunts.iter().position(|item| item == id) { hunts.remove(at); } else { hunts.push(id.to_string()); }
         if hunts.is_empty() { self.data.hunts.remove(&appid.to_string()); }
         // (No longer hunted: no longer the goal.)
-        if self.data.goals.get(&appid.to_string()).is_some_and(|goal| goal == id) && !self.hunted(appid, id) { self.data.goals.remove(&appid.to_string()); }
+        if self.data.goals.get(&appid.to_string()).is_some_and(|goal| goal == id) && !self.hunted(appid, id) {
+            self.data.goals.remove(&appid.to_string());
+            self.data.focus_since.remove(&appid.to_string());
+        }
         self.saved_and_redrawn(appid);
     }
 
     /// The game's current goal: this one (hunted too), or none when it already was.
     pub fn toggle_goal(&mut self, appid: u32, id: &str) {
         let key = appid.to_string();
-        if self.data.goals.get(&key).is_some_and(|goal| goal == id) { self.data.goals.remove(&key); } else {
+        if self.data.goals.get(&key).is_some_and(|goal| goal == id) { self.data.goals.remove(&key); self.data.focus_since.remove(&key); } else {
             self.data.goals.insert(key.clone(), id.to_string());
+            self.data.focus_since.insert(key.clone(), self.ms());
             if !self.hunted(appid, id) { self.data.hunts.entry(key).or_default().push(id.to_string()); }
         }
         self.saved_and_redrawn(appid);
@@ -446,6 +474,39 @@ impl<H: Host> Core<H> {
         self.redraw_lists();
     }
 
+    /// Every second (main.rs): friends' news in the game running, asked again when due (signed in, Friend alerts on).
+    pub fn tick(&mut self) {
+        let (Some(token), Some(appid)) = (self.data.account.as_ref().map(|a| a.token.clone()), self.running.as_ref().map(|g| g.appid)) else { return };
+        let now = self.ms();
+        if !self.data.settings.flag("friendAlerts") || self.friends_asked.is_some_and(|at| now - at < FRIENDS_EVERY_MS) { return; }
+        self.friends_asked = Some(now);
+        let have = self.friends_asks % FRIENDS_HAVE_EVERY == 0;
+        self.friends_asks += 1;
+        self.host.ask_friends(&token, appid, have);
+    }
+
+    /// The account's app-friends answer for a game: { unlocks: [{ name, ach, achName, icon, at }], have? }. (Without
+    /// `have`: who has which stays as last heard.)
+    pub fn friends_came(&mut self, appid: u32, mut answer: Value) {
+        if let Some((_, old)) = self.friends.as_ref().filter(|(id, _)| *id == appid) {
+            if answer["have"].is_null() { answer["have"] = old["have"].clone(); }
+        }
+        self.friends = Some((appid, answer));
+        self.redraw_game();
+    }
+
+    /// Friends' news closed: only newer news shows.
+    pub fn friends_seen(&mut self) { self.friends_seen = self.ms(); self.redraw_game(); }
+
+    /// The session recap closed.
+    pub fn close_recap(&mut self) { self.recap = None; if self.mode == Mode::Game { self.refresh(); } }
+
+    /// The game view drawn anew, when that's what shows.
+    fn redraw_game(&mut self) {
+        if self.mode != Mode::Game { return; }
+        if let Some(game) = self.running.clone().filter(|_| self.list.is_some()) { self.show_game(&game); }
+    }
+
     /// Hunts, goals or notes came from elsewhere: whatever shows them, drawn anew.
     fn redraw_lists(&mut self) {
         match (&self.mode, self.running.clone().filter(|_| self.list.is_some())) {
@@ -524,7 +585,7 @@ impl<H: Host> Core<H> {
                 play.push(json!({ "appid": game.appid, "name": game.name, "unlocked": unlocked, "total": total,
                     "header": self.arts.get(&game.appid).cloned().flatten() }));
             }
-            return self.show(json!({ "state": "idle", "persona": persona, "note": note, "play": play }));
+            return self.show(json!({ "state": "idle", "persona": persona, "note": note, "play": play, "recap": self.recap, "week": self.week() }));
         };
         if self.looked_at != Some(game.appid) { self.known = None; self.list = None; self.looked_at = Some(game.appid); }
         // (Only before there's something to show: a later look changes the numbers in place.)
@@ -612,6 +673,9 @@ impl<H: Host> Core<H> {
             self.host.popup(&format!("{}{more} — {}", names.join(", "), game.name), pop);
         }
         if self.data.settings.flag("sound") && !self.quiet() { let tone = self.data.settings.tone().to_string(); self.host.chime(&tone, self.data.settings.volume()); }
+        if let Some(token) = self.data.account.as_ref().map(|a| a.token.clone()) {
+            for u in fresh.iter().take(SHARED_MAX) { self.host.share_unlock(&token, json!({ "appid": u.appid, "id": u.id, "time": u.time / 1000 })); }
+        }
         self.data.unlocks.append(&mut fresh);
         self.save();
     }
@@ -637,6 +701,14 @@ impl<H: Host> Core<H> {
             if played >= 60000 { // (not for blinks under a minute)
                 let count = self.data.unlocks.iter().filter(|u| u.appid == ended.appid && u.time >= ended.start - EARLY_MS).count();
                 let got = if count > 0 { format!(" · {} unlocked", plural(count, "achievement")) } else { String::new() };
+                // The recap card (the idle view): progress before and after, from the game's list as last seen.
+                let list = self.list.as_ref().filter(|_| self.looked_at == Some(ended.appid));
+                let (after, total) = list.map_or((0, 0), |l| (l.iter().filter(|a| a.achieved).count(), l.len()));
+                let icons: Vec<Value> = self.data.unlocks.iter().filter(|u| u.appid == ended.appid && u.time >= ended.start - EARLY_MS).take(RECAP_ICONS)
+                    .filter_map(|u| self.def(ended.appid, &u.id).and_then(|d| d.unlocked_icon.clone().or(d.icon.clone()))).map(Value::from).collect();
+                self.recap = Some(json!({ "appid": ended.appid, "game": ended.name, "played": duration(played), "got": count,
+                    "before": after.saturating_sub(count), "after": after, "total": total, "icons": icons,
+                    "header": self.arts.get(&ended.appid).cloned().flatten() }));
                 if !self.quiet() {
                     let pop = json!({ "kind": "session", "at": self.data.settings.popup_at(), "screen": self.data.settings.screen(), "game": ended.name, "played": duration(played),
                         "got": count, "url": self.url(ended.appid) });
@@ -645,6 +717,7 @@ impl<H: Host> Core<H> {
             }
         }
         if let Some(game) = self.running.clone() {
+            self.recap = None; // (another game on: the last one's recap is done)
             self.data.games.insert(game.appid.to_string(), game.name.clone()); // (for the hunt list and history)
             self.session = Some(Session { appid: game.appid, name: game.name, start: self.ms(), end: None });
         }
@@ -667,6 +740,19 @@ impl<H: Host> Core<H> {
         let now = self.host.now();
         now.date_naive().and_hms_opt(0, 0, 0).and_then(|at| Local.from_local_datetime(&at).earliest())
             .map_or(now.timestamp_millis() - now.num_seconds_from_midnight() as i64 * 1000, |at| at.timestamp_millis())
+    }
+
+    /// This week's start (Monday 00:00).
+    // shortcut: a week with a clock change starts an hour off; count calendar days if that ever matters.
+    fn week_start(&self) -> i64 { self.day_start() - self.host.now().weekday().num_days_from_monday() as i64 * 24 * 3600 * 1000 }
+
+    /// The weekly goal: unlocks this week (this Steam user's) of how many (null: no goal), and days left.
+    fn week(&self) -> Value {
+        let goal = self.data.settings.week_goal();
+        if goal == 0 { return Value::Null; }
+        let (from, me) = (self.week_start(), self.identity.as_ref().map(|who| who.steamid.as_str()));
+        let done = self.data.unlocks.iter().filter(|u| u.time >= from && u.steamid.as_deref().is_none_or(|id| Some(id) == me)).count();
+        json!({ "done": done, "goal": goal, "daysLeft": 7 - self.host.now().weekday().num_days_from_monday() })
     }
 
     fn quiet_at(&self, hour: u32) -> bool {
@@ -725,6 +811,18 @@ impl<H: Host> Core<H> {
         }
         let (Some(list), Some(who)) = (&self.list, &self.identity) else { return };
         let hunts = self.data.hunts.get(&game.appid.to_string()).cloned().unwrap_or_default();
+        // Friends (Friend alerts on): who has which, and their latest unlock here, while it's news and not closed.
+        let friends = self.friends.as_ref().filter(|(id, _)| *id == game.appid && self.data.settings.flag("friendAlerts")).map(|(_, f)| f);
+        let now = self.ms();
+        let news = friends.and_then(|f| f["unlocks"].as_array()).and_then(|all| all.iter()
+            .find(|u| u["at"].as_i64().is_some_and(|at| at > self.friends_seen && at > now - FRIEND_NEWS_MS)))
+            .map(|u| {
+                let ach = u["ach"].as_str().unwrap_or("");
+                // (One that's hidden to this player: not spoiled.)
+                let hidden = self.def(game.appid, ach).is_some_and(|d| d.hidden) && !list.iter().any(|a| a.id == ach && a.achieved);
+                json!({ "name": u["name"], "achName": if hidden { json!("a hidden achievement") } else { u["achName"].clone() },
+                    "icon": if hidden { Value::Null } else { u["icon"].clone() }, "at": u["at"] })
+            });
         let mut next: Vec<&Ach> = list.iter().filter(|a| !a.achieved).collect();
         // Hunted first, then rarest first.
         next.sort_by(|a, b| hunts.contains(&b.id).cmp(&hunts.contains(&a.id))
@@ -738,15 +836,23 @@ impl<H: Host> Core<H> {
             json!({ "id": a.id, "percent": a.percent, "hunted": hunts.contains(&a.id), "icon": def.and_then(|d| d.icon.as_ref()),
                 "name": if hidden { "Hidden achievement" } else { &a.name }, "guide": guide(game.appid, if hidden { "" } else { &a.name }),
                 "desc": if hidden { None } else { Some(desc).filter(|d| !d.is_empty()) }, "reveal": reveal,
-                "memo": self.data.notes.get(&format!("{}:{}", game.appid, a.id)) })
+                "memo": self.data.notes.get(&format!("{}:{}", game.appid, a.id)),
+                "friends": friends.map_or(Value::Null, |f| f["have"][&a.id].clone()) })
         };
         // The goal (still locked) on top; not again in the list.
-        let goal = self.data.goals.get(&game.appid.to_string()).and_then(|id| next.iter().find(|a| a.id == *id)).map(|a| item(a));
+        let goal = self.data.goals.get(&game.appid.to_string()).and_then(|id| next.iter().find(|a| a.id == *id)).map(|a| {
+            // Focus: the time played since it became the goal (the page counts on from "at" while the game runs).
+            let since = self.data.focus_since.get(&game.appid.to_string()).copied().unwrap_or(now);
+            let mut goal = item(a);
+            goal["focusMs"] = json!(self.played(since, Some(game.appid)).0);
+            goal["unlockedIcon"] = json!(self.def(game.appid, &a.id).and_then(|d| d.unlocked_icon.as_ref()));
+            goal
+        });
         let next: Vec<Value> = next.iter().filter(|a| goal.as_ref().is_none_or(|g| g["id"] != a.id)).take(NEXT_SHOWN).map(|a| item(a)).collect();
         let challenge = self.challenge.as_ref().filter(|c| c["steamid"] == who.steamid.as_str()).cloned();
         let view = json!({ "state": "ready", "persona": who.persona, "gameName": game.name, "appid": game.appid, "url": self.url(game.appid),
             "unlocked": list.iter().filter(|a| a.achieved).count(), "total": list.len(), "next": next, "goal": goal, "challenge": challenge,
-            "header": self.arts.get(&game.appid).cloned().flatten(),
+            "header": self.arts.get(&game.appid).cloned().flatten(), "friendNews": news, "week": self.week(), "at": now,
             "playedToday": duration(self.played(self.day_start(), Some(game.appid)).0),
             "note": if list.is_empty() { Some("No achievement data for this game yet.") } else { None } });
         self.show(view);
