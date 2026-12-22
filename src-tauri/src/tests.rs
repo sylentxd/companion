@@ -8,13 +8,17 @@ use std::path::PathBuf;
 const HK: u32 = 367520;
 fn at(day: u32, h: u32, m: u32) -> DateTime<Local> { Local.with_ymd_and_hms(2026, 12, day, h, m, 0).unwrap() }
 
-struct Fake { now: DateTime<Local>, toasts: Vec<String>, chimes: usize, jobs: Vec<Job>, defs: Vec<u32>, view: Value, states: Vec<String>, local: HashMap<String, HashMap<String, i64>>, left: Option<u64> }
+struct Fake { now: DateTime<Local>, toasts: Vec<String>, chimes: usize, jobs: Vec<Job>, defs: Vec<u32>, arts: Vec<u32>, synced: Vec<Value>, view: Value, states: Vec<String>, local: HashMap<String, HashMap<String, i64>>, left: Option<u64> }
 impl Host for Fake {
     fn now(&self) -> DateTime<Local> { self.now }
     fn popup(&mut self, text: &str, pop: Value) { assert!(pop["kind"].is_string() && pop["at"].is_string() && pop["url"].is_string()); self.toasts.push(text.into()); }
     fn chime(&mut self, _tone: &str, _volume: u64) { self.chimes += 1; }
     fn ask(&mut self, job: Job) { self.jobs.push(job); }
     fn ask_challenge(&mut self, _: &str) {}
+    fn ask_art(&mut self, appid: u32) { self.arts.push(appid); }
+    fn sync(&mut self, _: &str, mine: Value) { self.synced.push(mine); }
+    fn sign_out(&mut self, _: &str) {}
+    fn near_done(&self, _: &str) -> Vec<(Game, usize, usize)> { vec![(Game { appid: 620, name: "Portal 2".into() }, 47, 51)] }
     fn ask_defs(&mut self, appid: u32) { self.defs.push(appid); }
     fn view(&mut self, view: Value) { self.states.push(view["state"].as_str().unwrap().into()); self.view = view; }
     fn status(&mut self, _: &str, left: Option<u64>) { self.left = left; }
@@ -31,10 +35,10 @@ fn folder(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
-fn fake() -> Fake { Fake { now: at(22, 15, 0), toasts: vec![], chimes: 0, jobs: vec![], defs: vec![], view: Value::Null, states: vec![], local: HashMap::new(), left: None } }
+fn fake() -> Fake { Fake { now: at(22, 15, 0), toasts: vec![], chimes: 0, jobs: vec![], defs: vec![], arts: vec![], synced: vec![], view: Value::Null, states: vec![], local: HashMap::new(), left: None } }
 fn core(name: &str) -> Core<Fake> { Core::new(fake(), folder(name).join("companion-data.json")) }
 fn game() -> Option<Game> { Some(Game { appid: HK, name: "Hollow Knight".into() }) }
-fn defs() -> Vec<Def> { (0..63).map(|i| Def { id: format!("A{i}"), name: format!("Ach {i}"), percent: Some(90.0 - i as f64), hidden: i == 60, icon: None, unlocked_icon: None }).collect() }
+fn defs() -> Vec<Def> { (0..63).map(|i| Def { id: format!("A{i}"), name: format!("Ach {i}"), description: format!("Do {i}"), percent: Some(90.0 - i as f64), hidden: i == 60, icon: None, unlocked_icon: None }).collect() }
 fn list(n: usize) -> Option<Vec<Ach>> {
     Some((0..63).map(|i| Ach { id: format!("A{i}"), name: format!("Ach {i}"), percent: Some(90.0 - i as f64), achieved: i < n, time: if i < n { 1_600_000_000 } else { 0 } }).collect())
 }
@@ -202,4 +206,46 @@ fn kv(value: &Value) -> Vec<u8> {
     c.welcomed(); assert!(!c.welcome_due()); assert!(c.host.view["welcome"].is_null());
     let again = Core::new(fake(), std::env::temp_dir().join("cheevio-tests/welcome/companion-data.json"));
     assert!(!again.welcome_due()); // kept
+}
+
+#[test] fn the_game_banner_from_the_helper() {
+    let mut c = core("art"); c.game_changed(game()); answer(&mut c, list(21));
+    assert_eq!(c.host.arts, vec![HK]); assert!(c.host.view["header"].is_null());
+    c.art_came(HK, "javascript:no"); assert!(c.host.view["header"].is_null());
+    let url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/367520/abc/header.jpg";
+    c.art_came(HK, url); assert_eq!(c.host.view["header"], url);
+    c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.view["header"], url); assert_eq!(c.host.arts, vec![HK]); // asked once
+}
+
+#[test] fn descriptions_notes_and_play_next() {
+    let mut c = core("notes"); c.refresh();
+    assert_eq!(c.host.view["state"], "idle"); assert_eq!(c.host.view["play"][0]["name"], "Portal 2"); assert_eq!(c.host.arts, vec![620]);
+    c.game_changed(game()); answer(&mut c, list(21));
+    let first = c.host.view["next"][0].clone(); assert_eq!(first["desc"], format!("Do {}", &first["id"].as_str().unwrap()[1..]));
+    let hidden = c.host.view["next"].as_array().unwrap().iter().find(|a| a["name"] == "Hidden achievement").cloned().unwrap();
+    assert!(hidden["desc"].is_null()); assert_eq!(hidden["reveal"], "Ach 60: Do 60");
+    let id = first["id"].as_str().unwrap().to_string();
+    c.set_note(HK, &id, "  on the bridge  "); assert_eq!(c.host.view["next"][0]["memo"], "on the bridge");
+    c.set_note(HK, &id, &"x".repeat(500)); assert_eq!(c.host.view["next"][0]["memo"].as_str().unwrap().len(), 300);
+    c.set_note(HK, &id, " "); assert!(c.host.view["next"][0]["memo"].is_null());
+    c.set_setting("screen", json!("\\\\.\\DISPLAY2")); assert_eq!(c.settings().panel()["screen"], "\\\\.\\DISPLAY2");
+}
+
+#[test] fn the_account_keeps_hunts_goals_and_notes_in_step() {
+    let mut c = core("sync");
+    c.toggle_hunt(HK, "A1"); assert!(c.host.synced.is_empty()); // signed out: nothing sent
+    c.signed_in("tok", "Sylent"); assert_eq!(c.settings().panel()["account"], "Sylent");
+    assert_eq!(c.host.synced.last().unwrap()["hunts"]["367520"], json!(["A1"]));
+    // The first answer: joined (theirs added, ours kept), and sent back.
+    c.sync_came(Some(json!({ "hunts": { "367520": ["A2"], "620": ["P"] }, "goals": { "620": "P" }, "notes": { "620:P": "hi" }, "at": 5 })));
+    let sent = c.host.synced.last().unwrap().clone();
+    assert_eq!(sent["hunts"]["367520"], json!(["A1", "A2"])); assert_eq!(sent["notes"]["620:P"], "hi");
+    // Later: an older copy changes nothing; a newer one replaces ours.
+    let at = sent["at"].as_i64().unwrap();
+    c.sync_came(Some(json!({ "hunts": {}, "goals": {}, "notes": {}, "at": at - 1 }))); assert_eq!(c.host.synced.last().unwrap()["hunts"]["620"], json!(["P"]));
+    c.sync_came(Some(json!({ "hunts": { "1": ["X"] }, "goals": {}, "notes": {}, "at": at + 1 })));
+    c.sync(); assert_eq!(c.host.synced.last().unwrap()["hunts"], json!({ "1": ["X"] }));
+    // Signed out on the site: signed out here.
+    c.sync_came(None); assert!(c.settings().panel()["account"].is_null());
+    let n = c.host.synced.len(); c.toggle_hunt(HK, "A3"); assert_eq!(c.host.synced.len(), n);
 }

@@ -20,11 +20,15 @@
     settings: () => send("settings"),
     setView: (mode) => send("view", mode),
     welcomed: () => send("welcomed"),
+    setNote: (appid, id, text) => send("note", { appid, id, text }),
   };
   window.settings = {
     onUpdate: (callback) => on("update", callback),
     set: (key, value) => send("set", { key, value }),
     hear: (tone) => send("hear", tone),
+    signIn: () => send("signin"),
+    cancelSignIn: () => send("signin-cancel"),
+    signOut: () => send("signout"),
     close: () => send("close"),
   };
   window.menu = { onUpdate: (callback) => on("update", callback), action: (name) => send(name), close: () => send("close") };

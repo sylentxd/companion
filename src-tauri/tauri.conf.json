@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Cheevio",
+  "productName": "Cheevio Companion",
   "identifier": "eu.sylent.cheevio",
   "build": { "frontendDist": "../ui" },
   "app": {
@@ -14,7 +14,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk3MTAyNUI2NTgwNUFFMEIKUldRTHJnVll0aVVRbC9vVGRxNm9qRmV0SHRGNDdsbWc3NmFIK25iZzhuY1ZtWXNLVVpBY3dPOVcK",
-      "endpoints": ["https://github.com/sylentxd/cheevio-app/releases/latest/download/latest.json"],
+      "endpoints": ["https://github.com/sylentxd/companion/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }
   },

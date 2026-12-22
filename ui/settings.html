@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Cheevio settings</title>
+  <title>Cheevio Companion settings</title>
   <!-- Geom, same as the website and the companion window. -->
   <link href="fonts/geom.css" rel="stylesheet">
   <style>
@@ -29,7 +29,11 @@
     /* The site's brand gradient (css: --perfect-gradient), as a thin line under the header. */
     .brand-line { height: 2px; flex: none; background: linear-gradient(90deg, var(--brand), var(--perfect)); }
     /* (Scrolls only on a screen too short for it all.) */
-    main { padding: 4px 14px 14px; overflow-y: auto; }
+    main { padding: 4px 14px 14px; overflow-y: auto; scrollbar-width: none; }
+    main::-webkit-scrollbar { display: none; }
+    /* No scrollbar, so the bottom fades while more is below (set by the script). */
+    main.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent);
+      mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent); }
     h2 { font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: #6b6b6b; margin: 14px 6px 6px; }
     /* iPhone-style groups: each a rounded card. */
     .group { background: #0f0f0f; border: 1px solid #191919; border-radius: 12px; padding: 0 12px; }
@@ -77,6 +81,9 @@
       color: var(--text); font: 600 12px "Geom", sans-serif; cursor: pointer; text-align: center; }
     .key:focus-visible { outline: 2px solid var(--perfect); outline-offset: 2px; }
     .key.wait { border-color: var(--perfect); color: var(--perfect); background: rgba(255,92,134,.08); font-weight: 500; }
+    .key.go { background: linear-gradient(90deg, var(--brand), var(--perfect)); border-color: var(--perfect); color: #fff; }
+    #acct-cancel { font-weight: 500; }
+    .hint.bad { color: #ffb3c4; }
     .version { text-align: center; color: #555; font-size: 11px; margin: 14px 0 2px; }
     .time { display: flex; align-items: center; gap: 6px; color: #7a7a7a; }
   </style>
@@ -132,6 +139,8 @@
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor" stroke="none"/><path d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.3 6.3 0 0 1 0 9"/></svg>
             <output id="vol-out"></output>
           </div></div>
+        <div class="row" id="screen-row" hidden><span class="lbl">Screen<span class="hint">For the window and popups</span></span>
+          <select id="screen" title="Screen"></select></div>
         <div class="row"><span class="lbl">Popup</span>
           <span class="segmented" data-key="popupAt">
             <button type="button" class="seg-btn" data-value="top">Top</button>
@@ -143,6 +152,13 @@
             <select data-key="quietFrom" class="quiet-hour" title="Quiet from"></select>–<select data-key="quietTo" class="quiet-hour" title="Quiet until"></select>
           </span>
           <input type="checkbox" class="switch" data-key="quietHours" title="Quiet hours"></div>
+      </div>
+
+      <h2>Account</h2>
+      <div class="group">
+        <div class="row"><span class="lbl"><span id="acct-title">Cheevio account</span><span class="hint" id="acct-hint">Sync stars, goals and notes with the website</span></span>
+          <button type="button" class="key" id="acct-cancel" hidden>Cancel</button>
+          <button type="button" class="key" id="acct"></button></div>
       </div>
 
       <div id="sw-group" hidden>
@@ -204,6 +220,7 @@
       showKey();
       window.settings.set("hotkey", hotkey);
     });
+    let signedIn = false, signingIn = null;   // the account card's state (apply)
     function apply(s) {
       hotkey = s.hotkey;
       if (!waiting) showKey();
@@ -224,6 +241,22 @@
       document.getElementById("fade-row").classList.toggle("off", !s.autoFade);
       // The quiet-hours clock only means something while quiet hours are on.
       document.querySelectorAll("select.quiet-hour").forEach((el) => { el.disabled = !s.quietHours; });
+      // The Cheevio account: signed out (Sign in), waiting for the site (its code), or signed in (Sign out).
+      const acct = document.getElementById("acct"), hint = document.getElementById("acct-hint");
+      signingIn = s.signingIn;
+      document.getElementById("acct-title").textContent = s.account ? "Signed in as " + s.account : signingIn ? "Code " + signingIn : "Cheevio account";
+      hint.textContent = s.account ? "Stars, goals and notes sync with cheevio.sylent.eu" : signingIn ? "Allow it on the page that opened" : s.signInError || "Sync stars, goals and notes with the website";
+      hint.classList.toggle("bad", !s.account && !signingIn && Boolean(s.signInError));
+      acct.textContent = s.account ? "Sign out" : signingIn ? "Waiting…" : "Sign in";
+      acct.classList.toggle("go", !s.account && !signingIn);
+      acct.disabled = Boolean(signingIn);
+      signedIn = Boolean(s.account);
+      document.getElementById("acct-cancel").hidden = !signingIn;
+      // The screen: only with more than one.
+      const screens = s.screens ?? [], pick = document.getElementById("screen");
+      document.getElementById("screen-row").hidden = screens.length < 2;
+      pick.replaceChildren(...screens.map((m) => new Option(m.label, m.value)));
+      pick.value = s.screen ?? "";
       // Start with Windows exists only in the packaged exe.
       const sw = document.getElementById("sw-group");
       sw.hidden = s.startWithWindows == null;
@@ -233,6 +266,7 @@
     document.addEventListener("change", (event) => {
       const el = event.target;
       if (el.id === "sw") { window.settings.set("startWithWindows", el.checked); return; }
+      if (el.id === "screen") { window.settings.set("screen", el.value); return; }
       if (el.id === "volume") { window.settings.set("volume", Number(el.value)); window.settings.hear(tone); return; }
       const key = el.dataset.key;
       if (!key) return;
@@ -252,7 +286,16 @@
         if (tone) { window.settings.set("tone", tone); window.settings.hear(tone); }
       }
     });
+    document.getElementById("acct").addEventListener("click", () => { if (signedIn) window.settings.signOut(); else if (!signingIn) window.settings.signIn(); });
+    document.getElementById("acct-cancel").addEventListener("click", () => window.settings.cancelSignIn());
     document.getElementById("close-btn").addEventListener("click", () => window.settings.close());
+    // The fade at the bottom while more is below: on scroll, and when the window or a card changes size.
+    const main = document.querySelector("main");
+    const fade = () => main.classList.toggle("more", main.scrollTop + main.clientHeight < main.scrollHeight - 2);
+    main.addEventListener("scroll", fade);
+    const sizes = new ResizeObserver(fade);
+    sizes.observe(main);
+    for (const part of main.children) sizes.observe(part);
   </script>
 </body>
 </html>

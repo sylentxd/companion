@@ -1,4 +1,4 @@
-# Cheevio companion
+# Cheevio Companion
 
 A small Windows app that lives in the tray and shows one thing: the achievements you
 have left in the game you are running. The website (https://cheevio.sylent.eu) stays
@@ -121,7 +121,7 @@ them. With Rust installed the usual way instead, `build.cmd` just uses that.
 - **First start**: the window opens with a short tip (the tray, the key) until you click "Got it".
 - **Updates**: a signed new version shows a notice; one click installs it and opens the app again.
   To release: `npm run release` (needs the key in `%USERPROFILE%\.tauri\cheevio-updater.key`), then upload
-  the setup exe, its `.sig` and `latest.json` to a GitHub release tagged `v<version>`.
+  `Cheevio-Companion-setup.exe`, its `.sig` and `latest.json` to a GitHub release tagged `v<version>`.
 - **Log**: errors and crashes go to `cheevio.log` in the data folder.
 - **Start with Windows**: a switch in the settings panel.
 - **Update notice**: checks GitHub (`REPO` in main.rs) on start and every 6 h; a newer release

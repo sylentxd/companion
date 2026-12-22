@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Cheevio companion</title>
+  <title>Cheevio Companion</title>
   <!-- Geom, same as the website: kept in the app (fonts/), so it needs no network. -->
   <link href="fonts/geom.css" rel="stylesheet">
   <style>
@@ -102,6 +102,37 @@
     li .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     li .name { font-weight: 600; color: #e8e8e8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color .15s; }
     li .rare { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* How to unlock it (a hidden one's only while the mouse is on its row), and the player's own note. */
+    .desc { font-size: 11.5px; color: #9a9a9a; line-height: 1.35; }
+    .desc.secret { font-style: italic; color: #6b6b6b; }
+    li .desc.real { display: none; }
+    li:hover .desc.real { display: block; }
+    li:hover .desc.secret { display: none; }
+    .memo { margin-top: 4px; font-size: 11.5px; color: #f5c542; display: flex; gap: 5px; align-items: flex-start; line-height: 1.35; }
+    .memo svg { width: 11px; height: 11px; flex: none; margin-top: 2px; }
+    .pen { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #2a2a2a; background: #151515; color: #8a8a8a;
+      display: grid; place-items: center; flex: none; cursor: pointer; transition: color .15s, border-color .15s; }
+    .pen:hover { color: var(--text); border-color: var(--line-hover); }
+    .pen svg { width: 11px; height: 11px; }
+    li.editing { flex-wrap: wrap; }
+    .edit { flex-basis: 100%; display: flex; gap: 6px; margin-top: 4px; }
+    .edit textarea { flex: 1; resize: none; height: 46px; background: #111; border: 1px solid var(--perfect); border-radius: 8px;
+      color: var(--text); font: 12px "Geom", sans-serif; padding: 6px 8px; outline: none; }
+    .edit button { border: none; border-radius: 8px; padding: 0 12px; cursor: pointer; color: #fff; font: 600 12px "Geom", sans-serif;
+      background: linear-gradient(90deg, var(--brand), var(--perfect)); }
+    /* No game running: the installed games closest to 100% (a click starts one in Steam). */
+    .play { margin: 4px 10px 0; }
+    .play-game { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 12px; background: #0f0f0f;
+      border: 1px solid #191919; margin-bottom: 8px; cursor: pointer; transition: border-color .15s; }
+    .play-game:hover { border-color: var(--line-hover); }
+    .play-game img { width: 92px; height: 43px; border-radius: 6px; object-fit: cover; flex: none; background: #1a1a1a; }
+    .play-game .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .play-game .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .play-game .s { font-size: 11px; color: #9a9a9a; }
+    .play-game .bar { height: 4px; border-radius: 99px; background: #262626; overflow: hidden; }
+    .play-game .bar b { display: block; height: 100%; background: #6ee0c0; }
+    .play-game .left { font-weight: 700; font-size: 15px; text-align: right; }
+    .play-game .left small { display: block; font-size: 10px; color: #6b6b6b; font-weight: 500; }
     /* "?": Steam's guides for it. */
     .guide { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #2a2a2a; background: #151515; color: #8a8a8a;
       font: 600 11px "Geom", sans-serif; display: grid; place-items: center; flex: none; cursor: pointer; transition: color .15s, border-color .15s; }
@@ -197,6 +228,18 @@
     // Our own SVG, where an achievement has no picture (or until it loads).
     const LOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
     const TROPHY = '<svg viewBox="0 0 24 24" fill="#fff"><path d="M7 3h10v2h3v3a4 4 0 0 1-4 4h-.3A5 5 0 0 1 13 14.9V17h3v3H8v-3h3v-2.1A5 5 0 0 1 8.3 12H8a4 4 0 0 1-4-4V5h3zm-1 4v1a2 2 0 0 0 2 2V7zm12 0v3a2 2 0 0 0 2-2V7z"/></svg>';
+    const PEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>';
+    const NOTE = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 3h14v12l-6 6H5z"/></svg>';
+    // An achievement's description (a hidden one's: only on hover), and the player's note on it.
+    function aboutHtml(a) {
+      return (a.desc ? '<span class="desc">' + esc(a.desc) + "</span>" : "") +
+        (a.reveal ? '<span class="desc secret">Hover to show what it is</span><span class="desc real">' + esc(a.reveal) + "</span>" : "") +
+        (a.memo ? '<span class="memo">' + NOTE + "<span>" + esc(a.memo) + "</span></span>" : "");
+    }
+    function penHtml(appid, a) {
+      return '<span class="pen" data-appid="' + esc(appid) + '" data-id="' + esc(a.id) + '" data-memo="' + esc(a.memo ?? "") +
+        '" title="' + (a.memo ? "Change your note" : "Add a note") + '">' + PEN + "</span>";
+    }
     const PIN = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15 3l6 6-3 1-4 4 1 5-2 2-4-5-5 5-1-1 5-5-5-4 2-2 5 1 4-4z"/></svg>';
     const guideHtml = (url) => url ? '<button class="guide" data-guide="' + esc(url) + '" title="How? Steam guides">?</button>' : "";
     // How long until a moment (Unix seconds): "3d", "5h".
@@ -216,7 +259,20 @@
 
     function renderFull(v) {
       if (v.state === "idle") {
-        view.innerHTML = '<p class="note">' + esc(v.note || "No game running.") + "</p>";
+        let html = '<p class="note">' + esc(v.note || "No game running.") + "</p>";
+        if (v.play && v.play.length) {
+          html += '<p class="next-title">Play next · closest to 100%</p><div class="play">';
+          for (const g of v.play) {
+            const pct = Math.floor((g.unlocked / g.total) * 100);
+            html += '<div class="play-game" data-play="' + esc(g.appid) + '" title="Start it in Steam">' +
+              '<img src="' + esc(g.header || "https://cdn.akamai.steamstatic.com/steam/apps/" + g.appid + "/header.jpg") + '" alt="">' +
+              '<span class="body"><span class="name">' + esc(g.name) + '</span><span class="bar"><b style="width:' + pct + '%"></b></span>' +
+              '<span class="s">' + g.unlocked + " / " + g.total + " · " + pct + "%</span></span>" +
+              '<span class="left">' + (g.total - g.unlocked) + "<small>left</small></span></div>";
+          }
+          html += "</div>";
+        }
+        view.innerHTML = html;
         return;
       }
       if (v.state === "loading") {
@@ -229,7 +285,8 @@
         return;
       }
       // Ready: the game's cover art with its name and progress on it, then the next locked ones.
-      const bannerUrl = "https://cdn.akamai.steamstatic.com/steam/apps/" + v.appid + "/header.jpg";
+      // (The helper's answer when it has come: newer games keep theirs elsewhere; the usual address till then.)
+      const bannerUrl = v.header || "https://cdn.akamai.steamstatic.com/steam/apps/" + v.appid + "/header.jpg";
       let html = '<div class="banner" data-drag>' +
         '<img class="banner-img" src="' + bannerUrl + '" alt="">' +
         '<div class="banner-text"><p class="game">' + esc(v.gameName) + "</p>" + progressHtml(v) + "</div></div>";
@@ -240,7 +297,7 @@
         const g = v.goal, c = bandColor(g.percent);
         html += '<div class="goal" data-url="' + esc(v.url) + '">' + PIN + '<span class="body"><span class="k">Current goal</span>' +
           '<span class="name' + (g.name === "Hidden achievement" ? " hidden-name" : "") + '">' + esc(g.name) + "</span>" +
-          (g.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(g.percent)) + "</span>") + "</span>" + guideHtml(g.guide) + "</div>";
+          (g.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(g.percent)) + "</span>") + aboutHtml(g) + "</span>" + guideHtml(g.guide) + "</div>";
       }
       if (v.challenge) {
         const ch = v.challenge;
@@ -259,7 +316,7 @@
           html += '<li data-url="' + esc(v.url) + '">' + iconHtml(a.icon, c) +
             '<span class="body"><span class="name' + (hidden ? " hidden-name" : "") + '">' + esc(a.name) + "</span>" +
             (a.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(a.percent)) + "</span>") +
-            "</span>" + guideHtml(a.guide) + '<span class="star' + (a.hunted ? " hunted" : "") + '" data-appid="' + esc(v.appid) +
+            aboutHtml(a) + "</span>" + penHtml(v.appid, a) + guideHtml(a.guide) + '<span class="star' + (a.hunted ? " hunted" : "") + '" data-appid="' + esc(v.appid) +
             '" data-id="' + esc(a.id) + '" title="' + (a.hunted ? "Hunting: click to stop" : "Hunt it") + '">' + (a.hunted ? "★" : "☆") + "</span></li>";
         }
         html += "</ul>";
@@ -302,7 +359,7 @@
           html += '<section><p class="next-title">' + esc(g.name) + "</p><ul>";
           for (const a of g.items) {
             html += '<li data-url="' + esc(a.url) + '" data-find="' + esc((a.name + " " + g.name).toLowerCase()) + '">' +
-              '<span class="body"><span class="name">' + esc(a.name) + "</span></span>" +
+              '<span class="body"><span class="name">' + esc(a.name) + "</span>" + aboutHtml({ memo: a.memo }) + "</span>" +
               '<span class="pin' + (a.goal ? " on" : "") + '" data-appid="' + esc(a.appid) + '" data-id="' + esc(a.id) + '" title="' +
               (a.goal ? "Current goal: click to unpin" : "Make it the current goal") + '">' + PIN + "</span>" +
               '<span class="star hunted" data-appid="' + esc(a.appid) + '" data-id="' + esc(a.id) + '" title="Hunting: click to stop">★</span></li>';
@@ -397,10 +454,10 @@
         mini.hidden = true;
         full.hidden = false;
         renderFull(v);
-        if (v.welcome) view.insertAdjacentHTML("afterbegin", '<div class="welcome"><b>Welcome to Cheevio</b><div class="steps">' +
+        if (v.welcome) view.insertAdjacentHTML("afterbegin", '<div class="welcome"><b>Welcome to Cheevio Companion</b><div class="steps">' +
           '<div class="st"><i>1</i>Start a Steam game. Your next achievements show up here.</div>' +
           '<div class="st"><i>2</i><span>Press <kbd>' + esc(v.welcome) + '</kbd> to show or hide this window, even in a game.</span></div>' +
-          '<div class="st"><i>3</i>Cheevio waits in the tray, near the clock. Right-click it for more.</div>' +
+          '<div class="st"><i>3</i>Cheevio Companion waits in the tray, near the clock. Right-click it for more.</div>' +
           '</div><button type="button" id="welcomed">Got it</button></div>');
       }
     }
@@ -414,6 +471,15 @@
       if (guide) { window.companion.open(guide.dataset.guide); return; }
       const pin = event.target.closest(".pin[data-id]");
       if (pin) { window.companion.toggleGoal(pin.dataset.appid, pin.dataset.id); return; }
+      // A note: the pencil opens a box under the row; Save (or Enter) keeps it, empty takes it away.
+      if (event.target.closest(".edit")) {
+        if (event.target.closest(".edit button")) saveNote();
+        return;
+      }
+      const pen = event.target.closest(".pen[data-id]");
+      if (pen) { openNote(pen); return; }
+      const game = event.target.closest("[data-play]");
+      if (game) { window.companion.open("steam://rungameid/" + game.dataset.play); return; }
       const card = event.target.closest(".goal[data-url], .chal[data-url]");
       if (card) { window.companion.open(card.dataset.url); return; }
       const star = event.target.closest(".star[data-id]");
@@ -449,7 +515,34 @@
     // The tabs switch between the game view, the hunt list and the history.
     document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => window.companion.setView(t.dataset.view)));
 
-    window.companion.onUpdate((v) => { fade = v.fade ?? 1; applyFade(); render(v); });
+    // While a note is being written, what comes in waits (drawing would throw the typing away).
+    let editing = null, waiting = null;
+    function openNote(pen) {
+      closeNote();
+      const li = pen.closest("li");
+      editing = { appid: pen.dataset.appid, id: pen.dataset.id };
+      li.classList.add("editing");
+      li.insertAdjacentHTML("beforeend", '<div class="edit"><textarea maxlength="300" placeholder="Your note, like where or how"></textarea><button type="button">Save</button></div>');
+      const box = li.querySelector("textarea");
+      box.value = pen.dataset.memo;
+      box.focus();
+      box.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveNote(); }
+        if (e.key === "Escape") { e.stopPropagation(); closeNote(); }
+      });
+    }
+    function saveNote() {
+      const box = view.querySelector(".edit textarea");
+      if (editing && box) window.companion.setNote(editing.appid, editing.id, box.value);
+      closeNote();
+    }
+    function closeNote() {
+      if (!editing) return;
+      editing = null;
+      view.querySelectorAll(".edit").forEach((e) => { e.closest("li")?.classList.remove("editing"); e.remove(); });
+      if (waiting) { const v = waiting; waiting = null; render(v); }
+    }
+    window.companion.onUpdate((v) => { fade = v.fade ?? 1; applyFade(); if (editing) waiting = v; else render(v); });
   </script>
 </body>
 </html>

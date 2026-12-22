@@ -213,6 +213,16 @@ pub fn stats_file(root: &Path, accountid: &str, appid: u32) -> PathBuf {
     root.join("appcache").join("stats").join(format!("UserGameStats_{accountid}_{appid}.bin"))
 }
 
+/// How many achievements this game has, by its schema on this PC (None: Steam keeps none here).
+pub fn local_total(root: &Path, appid: u32) -> Option<usize> {
+    const ACHIEVEMENTS: i64 = 4;
+    let schema = root.join("appcache").join("stats").join(format!("UserGameStatsSchema_{appid}.bin"));
+    let schema = parse_binary(&std::fs::read(schema).ok()?)?;
+    let stats = schema.items().first()?.1.get("stats")?;
+    Some(stats.items().iter().filter(|(_, def)| def.get("type_int").or(def.get("type")).and_then(Node::number) == Some(ACHIEVEMENTS))
+        .map(|(_, def)| def.get("bits").map_or(0, |bits| bits.items().iter().filter(|(_, b)| b.get("name").is_some()).count())).sum())
+}
+
 /// The achievements this account has in this game: id -> when (Unix seconds, 0 when unknown).
 /// None when Steam keeps nothing here for it, or it can't be read: the helper's answer is used alone.
 pub fn local_unlocks(root: &Path, accountid: &str, appid: u32) -> Option<HashMap<String, i64>> {

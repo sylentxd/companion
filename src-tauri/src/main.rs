@@ -24,7 +24,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const SITE: &str = "https://cheevio.sylent.eu/";
 const ID: &str = "eu.sylent.cheevio";
-const REPO: &str = "sylentxd/cheevio-app"; // where new versions are released
+const REPO: &str = "sylentxd/companion"; // where new versions are released
 const LOOK_EVERY: Duration = Duration::from_secs(5 * 60); // gentle: the helper's Steam allowance is shared
 const PROGRAMS_EVERY: u64 = 5;    // seconds between looks at which game runs
 const GAMES_EVERY: u64 = 120;     // seconds between readings of the installed games
@@ -32,7 +32,8 @@ const KEPT_HIDDEN: Duration = Duration::from_secs(60); // a hidden window is rea
 
 enum Msg {
     Tick, Game(Option<steam::Game>), Local,
-    Answer(u64, Result<Answer, AskError>), Defs(u32, Vec<Def>), Challenge(String, Value),
+    Answer(u64, Result<Answer, AskError>), Defs(u32, Vec<Def>), Challenge(String, Value), Art(u32, String),
+    SignedIn(String, String), Synced(Option<Value>), Signing,
     Page { window: String, action: String, value: Value },
     Toggle, Show, Menu, Moved, Hide(&'static str), Quit,
 }
@@ -65,6 +66,16 @@ fn work_area(monitor: &tauri::Monitor) -> [f64; 4] {
     let (area, scale) = (monitor.work_area(), monitor.scale_factor());
     [area.position.x as f64 / scale, area.position.y as f64 / scale, area.size.width as f64 / scale, area.size.height as f64 / scale]
 }
+/// The screen the settings name ("" or one not there: the main one).
+fn screen_named(app: &AppHandle, name: &str) -> Option<tauri::Monitor> {
+    let named = (!name.is_empty()).then(|| app.available_monitors().ok()?.into_iter().find(|m| m.name().is_some_and(|n| n == name))).flatten();
+    named.or_else(|| app.primary_monitor().ok().flatten())
+}
+/// Where the companion goes on a screen it isn't on yet: the top right corner.
+fn corner(monitor: &tauri::Monitor, (w, _): (f64, f64)) -> (f64, f64) {
+    let [x, y, sw, _] = work_area(monitor);
+    (x + sw - w - 16.0, y + 16.0)
+}
 fn keep_inside([x, y, w, h]: [f64; 4], at: (f64, f64), size: (f64, f64)) -> (f64, f64) {
     (at.0.min(x + w - size.0).max(x), at.1.min(y + h - size.1).max(y))
 }
@@ -90,6 +101,40 @@ struct Desk {
     pop: Option<Value>,           // what the popup is to show, once its page is ready
     badge: Option<u64>,           // the number on the tray icon
     pop_place: ([f64; 4], String), // the popup's screen (its work area) and where on it
+    signing: Signing,             // a sign-in under way (start_sign_in)
+}
+
+/// Signing in to a Cheevio account: the code the site is to show (None: not under way), or what went wrong.
+type Signing = std::sync::Arc<std::sync::Mutex<(Option<String>, String)>>;
+
+/// Sign in: the helper gives a code, the site (opened at it) asks the player to allow this app, and the app
+/// asks every few seconds whether it was (worker/accounts.js: app-start, app-allow, app-poll).
+fn start_sign_in(signing: Signing, bus: Bus) {
+    std::thread::spawn(move || {
+        let set = |code: Option<String>, error: &str| { if let Ok(mut state) = signing.lock() { *state = (code, error.to_string()); } let _ = bus.send(Msg::Signing); };
+        let start = match helper::account("app-start", &json!({}), None) {
+            Ok((200, start)) => start,
+            Ok((_, answer)) => return set(None, answer["error"].as_str().unwrap_or("Cheevio couldn't start a sign-in. Try again in a minute.")),
+            Err(_) => return set(None, "Couldn't reach Cheevio. Check your connection."),
+        };
+        let (Some(code), Some(secret)) = (start["code"].as_str(), start["secret"].as_str()) else { return set(None, "Cheevio couldn't start a sign-in.") };
+        set(Some(code.to_string()), "");
+        open_link(&format!("{SITE}?link={code}"));
+        let until = Instant::now() + Duration::from_secs(10 * 60);
+        let ours = || signing.lock().is_ok_and(|state| state.0.as_deref() == Some(code));
+        while Instant::now() < until && ours() {
+            std::thread::sleep(Duration::from_secs(3));
+            match helper::account("app-poll", &json!({ "code": code, "secret": secret }), None) {
+                Ok((200, answer)) if answer["session"].is_string() => {
+                    let _ = bus.send(Msg::SignedIn(answer["session"].as_str().unwrap_or("").into(), answer["name"].as_str().unwrap_or("").into()));
+                    break;
+                }
+                Ok((404, _)) => break,
+                _ => {}
+            }
+        }
+        if ours() { set(None, ""); }
+    });
 }
 
 impl Desk {
@@ -134,14 +179,15 @@ impl Desk {
         self.ready = false;
         let (w, h, _) = companion_size(settings);
         let screens = self.app.available_monitors().unwrap_or_default();
-        let main = self.app.primary_monitor().ok().flatten();
-        let at = match settings.pos() {
-            // Where it was left, kept on a screen that's there.
-            Some(pos) => {
+        let target = screen_named(&self.app, settings.screen());
+        let at = match (settings.pos(), &target) {
+            // Where it was left, if that's on the chosen screen; else that screen's corner.
+            (Some(pos), Some(target)) => {
                 let on = screens.iter().find(|m| { let [x, y, sw, sh] = work_area(m); pos.0 + w / 2.0 >= x && pos.0 + w / 2.0 < x + sw && pos.1 >= y - 1.0 && pos.1 < y + sh });
-                on.or(main.as_ref()).map_or(pos, |m| keep_inside(work_area(m), pos, (w, h)))
+                if on.is_some_and(|m| m.name() == target.name()) { keep_inside(work_area(target), pos, (w, h)) } else { corner(target, (w, h)) }
             }
-            None => main.as_ref().map_or((16.0, 16.0), |m| { let [x, y, sw, _] = work_area(m); (x + sw - w - 16.0, y + 16.0) }),
+            (None, Some(target)) => corner(target, (w, h)),
+            (pos, None) => pos.unwrap_or((16.0, 16.0)),
         };
         if let Some(window) = self.build("companion", TITLE, (w, h), at) {
             let _ = window.set_ignore_cursor_events(settings.flag("clickThrough"));
@@ -161,8 +207,8 @@ impl Desk {
         if let Some(window) = self.window("settings") { let _ = window.set_focus(); return; }
         let on = self.window("companion").and_then(|w| w.current_monitor().ok().flatten()).or(self.app.primary_monitor().ok().flatten());
         let [x, y, w, h] = on.as_ref().map_or([0.0, 0.0, 1280.0, 720.0], work_area);
-        let size = (380.0, 820.0_f64.min(h));
-        self.build("settings", "Cheevio settings", size, (x + (w - size.0) / 2.0, y + (h - size.1) / 2.0));
+        let size = (380.0, 900.0_f64.min(h));
+        self.build("settings", "Cheevio Companion settings", size, (x + (w - size.0) / 2.0, y + (h - size.1) / 2.0));
     }
 
     /// The tray menu, at the cursor (which is on the icon): toward the middle of the screen, and upward if there's room.
@@ -178,7 +224,7 @@ impl Desk {
         self.hidden_at.remove("menu");
         match self.window("menu") {
             Some(window) => { let _ = window.set_position(LogicalPosition::new(at.0, at.1)); put_on_screen(&window, true); let _ = window.set_focus(); }
-            None => { self.build("menu", "Cheevio menu", SIZE, at); }
+            None => { self.build("menu", "Cheevio Companion menu", SIZE, at); }
         }
     }
 
@@ -193,7 +239,7 @@ impl Desk {
     }
 }
 
-const TITLE: &str = "Cheevio companion";
+const TITLE: &str = "Cheevio Companion";
 
 impl Host for Desk {
     fn now(&self) -> chrono::DateTime<chrono::Local> { chrono::Local::now() }
@@ -204,14 +250,14 @@ impl Host for Desk {
             if self.pop.is_some() { self.pop = Some(pop); } else { let _ = self.app.emit_to("unlock", "update", pop); }
             return;
         }
-        // On the screen the companion is on, where the settings say (core::POPUP_AT); the page then
+        // On the chosen screen (the companion's: see Msg::Tick), where the settings say (core::POPUP_AT); the page then
         // says its capsule's size, and the window becomes just that (so it takes no clicks around it).
-        let on = self.window("companion").and_then(|w| w.current_monitor().ok().flatten()).or(self.app.primary_monitor().ok().flatten());
+        let on = screen_named(&self.app, pop["screen"].as_str().unwrap_or(""));
         self.pop_place = (on.as_ref().map_or([0.0, 0.0, 1280.0, 720.0], work_area), pop["at"].as_str().unwrap_or("top").to_string());
         const SIZE: (f64, f64) = (460.0, 76.0);
         let at = self.pop_spot(SIZE);
         self.pop = Some(pop);
-        if self.build("unlock", "Cheevio popup", SIZE, at).is_none() { toast(TITLE, text, None); }
+        if self.build("unlock", "Cheevio Companion popup", SIZE, at).is_none() { toast(TITLE, text, None); }
     }
     fn ask(&mut self, job: Job) {
         let bus = self.bus.clone();
@@ -220,6 +266,25 @@ impl Host for Desk {
     fn ask_challenge(&mut self, steamid: &str) {
         let (bus, steamid) = (self.bus.clone(), steamid.to_string());
         std::thread::spawn(move || if let Ok(answer) = helper::ask("/challenge", &[("me", steamid.clone())]) { let _ = bus.send(Msg::Challenge(steamid, answer)); });
+    }
+    fn sync(&mut self, token: &str, companion: Value) {
+        let (bus, token) = (self.bus.clone(), token.to_string());
+        std::thread::spawn(move || match helper::account("app-sync", &json!({ "companion": companion }), Some(&token)) {
+            Ok((200, answer)) => { let _ = bus.send(Msg::Synced(Some(answer["companion"].clone()))); }
+            Ok((401, _)) => { let _ = bus.send(Msg::Synced(None)); } // (signed out on the site, under Devices)
+            Ok((status, answer)) => log(&format!("sync: {status} {}", answer["error"])),
+            Err(_) => {} // (offline: the next sync)
+        });
+    }
+    fn sign_out(&mut self, token: &str) {
+        let token = token.to_string();
+        std::thread::spawn(move || { let _ = helper::account("logout", &json!({}), Some(&token)); });
+    }
+    fn ask_art(&mut self, appid: u32) {
+        let bus = self.bus.clone();
+        std::thread::spawn(move || if let Ok(answer) = helper::ask("/art", &[("appid", appid.to_string())]) {
+            let _ = bus.send(Msg::Art(appid, answer["header"].as_str().unwrap_or("").to_string()));
+        });
     }
     fn ask_defs(&mut self, appid: u32) {
         let bus = self.bus.clone();
@@ -242,14 +307,46 @@ impl Host for Desk {
                 let _ = window.set_size(LogicalSize::new(w, h));
             }
             if key == "clickThrough" { let _ = window.set_ignore_cursor_events(settings.flag("clickThrough")); }
+            // Another screen chosen: the window goes to its corner (not when it was dragged there: it's there).
+            if let Some(target) = screen_named(&self.app, settings.screen()).filter(|_| key == "screen") {
+                let here = window.current_monitor().ok().flatten();
+                if here.as_ref().and_then(|m| m.name()) != target.name() {
+                    let (w, h, _) = companion_size(settings);
+                    let (x, y) = corner(&target, (w, h));
+                    let _ = window.set_position(LogicalPosition::new(x, y));
+                }
+            }
             if !self.shown() { put_on_screen(&window, false); } // (changing a hidden window can bring it out)
         }
         let mut panel = settings.panel();
         panel["startWithWindows"] = json!(startup::is_on());
+        if let Ok(state) = self.signing.lock() { (panel["signingIn"], panel["signInError"]) = (json!(state.0), json!(state.1)); }
+        // The screens to choose from (only with more than one).
+        let screens = self.app.available_monitors().unwrap_or_default();
+        let main = self.app.primary_monitor().ok().flatten().and_then(|m| m.name().cloned());
+        if screens.len() > 1 {
+            let mut n = 1;
+            panel["screens"] = screens.iter().map(|m| {
+                let label = if m.name() == main.as_ref() { "Main screen".to_string() } else { n += 1; format!("Screen {n}") };
+                json!({ "value": m.name(), "label": label })
+            }).collect();
+            panel["screen"] = json!(screen_named(&self.app, settings.screen()).and_then(|m| m.name().cloned()));
+        }
         let _ = self.app.emit_to("settings", "update", panel);
     }
     fn identities(&self) -> Vec<steam::Identity> { steam::root().map_or(vec![], |root| steam::identities(&root)) }
     fn local_unlocks(&self, accountid: &str, appid: u32) -> Option<HashMap<String, i64>> { steam::local_unlocks(&steam::root()?, accountid, appid) }
+    fn near_done(&self, accountid: &str) -> Vec<(steam::Game, usize, usize)> {
+        let Some(root) = steam::root() else { return vec![] };
+        // shortcut: reads each installed game's two small stats files whenever the idle view is drawn; cache them if libraries get big.
+        let mut out: Vec<_> = steam::installed(&root).into_iter().filter_map(|item| {
+            let total = steam::local_total(&root, item.game.appid)?;
+            let got = steam::local_unlocks(&root, accountid, item.game.appid)?.len();
+            (got > 0 && got < total).then_some((item.game, got, total))
+        }).collect();
+        out.sort_by(|a, b| (b.1 * a.2).cmp(&(a.1 * b.2))); // the larger share done first
+        out
+    }
 }
 
 // --- Windows itself: toasts, the chime, links, starting at sign-in ----------------------------------
@@ -268,7 +365,7 @@ fn introduce(folder: &std::path::Path) {
     let _ = std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&icon, include_bytes!("../icons/icon.png")));
     let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     if let Ok((key, _)) = user.create_subkey(format!("Software\\Classes\\AppUserModelId\\{ID}")) {
-        let _ = key.set_value("DisplayName", &"Cheevio");
+        let _ = key.set_value("DisplayName", &"Cheevio Companion");
         let _ = key.set_value("IconUri", &icon.to_string_lossy().into_owned());
     }
 }
@@ -362,7 +459,7 @@ fn chime() -> Vec<u8> {
 /// Open one of the web pages this app links to, in the default browser.
 fn open_link(url: &str) {
     // (Steam's guides: the "?" on an achievement, core.rs: guide.)
-    if ![SITE, "https://steamcommunity.com/app/"].iter().any(|start| url.starts_with(start)) && !url.starts_with(&format!("https://github.com/{REPO}/")) { return; }
+    if ![SITE, "https://steamcommunity.com/app/", "steam://rungameid/"].iter().any(|start| url.starts_with(start)) && !url.starts_with(&format!("https://github.com/{REPO}/")) { return; }
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (verb, url) = (wide("open"), wide(url));
     // SAFETY: both strings end in 0 and outlive the call.
@@ -444,7 +541,7 @@ fn watch_updates(app: AppHandle) {
                 let title = format!("Version {said} is ready");
                 let update = std::sync::Arc::new(update);
                 let shown = tauri_winrt_notification::Toast::new(ID).title(&title)
-                    .text1("Click to update: Cheevio closes for a few seconds and opens again.")
+                    .text1("Click to update: Cheevio Companion closes for a few seconds and opens again.")
                     .on_activated(move |_| {
                         let update = update.clone();
                         std::thread::spawn(move || {
@@ -467,7 +564,7 @@ fn watch_updates(app: AppHandle) {
 fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
     introduce(&folder);
     let account = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let desk = Desk { app: app.clone(), bus: bus.clone(), hidden_at: HashMap::new(), wanted: false, ready: false, moved_at: None, pop: None, badge: None, pop_place: ([0.0; 4], String::new()) };
+    let desk = Desk { app: app.clone(), bus: bus.clone(), hidden_at: HashMap::new(), wanted: false, ready: false, moved_at: None, pop: None, badge: None, pop_place: ([0.0; 4], String::new()), signing: Default::default() };
     let mut core = Core::new(desk, folder.join("companion-data.json"));
     if startup::take_over(core.settings().login_path()) {
         let exe = std::env::current_exe().map(|exe| exe.display().to_string()).unwrap_or_default();
@@ -479,17 +576,22 @@ fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
     core.refresh();
     { let (bus, account) = (bus.clone(), account.clone()); std::thread::spawn(move || watch(bus, account)); }
     let mut looked = Instant::now();
+    core.sync();
 
     for msg in inbox {
         match msg {
             Msg::Tick => {
-                if looked.elapsed() >= LOOK_EVERY { looked = Instant::now(); core.refresh(); }
+                if looked.elapsed() >= LOOK_EVERY { looked = Instant::now(); core.refresh(); core.sync(); }
                 core.host.tidy();
                 // Where it was dragged, once it has stopped moving.
                 if core.host.moved_at.is_some_and(|at| at.elapsed() > Duration::from_millis(800)) {
                     core.host.moved_at = None;
                     let place = core.host.window("companion").filter(|_| core.host.shown()).and_then(|w| Some(w.outer_position().ok()?.to_logical::<f64>(w.scale_factor().ok()?)));
                     if let Some(at) = place { core.moved(at.x.round(), at.y.round()); }
+                    // Dragged to another screen: that's the chosen one now (popups follow it).
+                    let here = core.host.window("companion").and_then(|w| w.current_monitor().ok().flatten()).and_then(|m| m.name().cloned());
+                    let chosen = screen_named(&core.host.app, core.settings().screen()).and_then(|m| m.name().cloned());
+                    if let Some(here) = here.filter(|here| Some(here) != chosen.as_ref()) { core.set_setting("screen", json!(here)); }
                 }
             }
             Msg::Game(game) => { looked = Instant::now(); core.game_changed(game); }
@@ -497,6 +599,13 @@ fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
             Msg::Answer(id, outcome) => core.answered(id, outcome),
             Msg::Defs(appid, defs) => core.defs_came(appid, defs),
             Msg::Challenge(steamid, answer) => core.challenge_came(&steamid, answer),
+            Msg::Art(appid, header) => core.art_came(appid, &header),
+            Msg::SignedIn(token, name) => {
+                if let Ok(mut state) = core.host.signing.lock() { *state = (None, String::new()); }
+                core.signed_in(&token, &name);
+            }
+            Msg::Synced(theirs) => core.sync_came(theirs),
+            Msg::Signing => { let settings = core.settings().clone(); core.host.settings_changed("", &settings); }
             Msg::Moved => core.host.moved_at = Some(Instant::now()),
             Msg::Hide(label) => core.host.hide(label),
             Msg::Menu => core.host.open_menu(),
@@ -570,6 +679,10 @@ fn page(core: &mut Core<Desk>, window: &str, action: &str, value: Value, bus: &B
         ("companion", "view") => core.set_view(value.as_str().unwrap_or("")),
         ("companion", "hide") => core.host.hide("companion"),
         ("companion", "welcomed") => core.welcomed(),
+        ("companion", "note") => {
+            let appid = value["appid"].as_u64().or(value["appid"].as_str().and_then(|id| id.parse().ok())).and_then(|id| u32::try_from(id).ok());
+            if let (Some(appid), Some(id)) = (appid, value["id"].as_str()) { core.set_note(appid, id, value["text"].as_str().unwrap_or("")); }
+        }
         ("companion", "settings") => core.host.open_settings(),
         ("settings", "set") if value["key"] == "startWithWindows" => {
             let on = value["value"] == true;
@@ -587,6 +700,15 @@ fn page(core: &mut Core<Desk>, window: &str, action: &str, value: Value, bus: &B
             }
         }
         ("settings", "set") if value["key"] != "loginPath" => core.set_setting(value["key"].as_str().unwrap_or(""), value["value"].clone()),
+        ("settings", "signin") => {
+            if core.host.signing.lock().is_ok_and(|state| state.0.is_none()) { start_sign_in(core.host.signing.clone(), bus.clone()); }
+        }
+        ("settings", "signin-cancel") => {
+            if let Ok(mut state) = core.host.signing.lock() { *state = (None, String::new()); }
+            let settings = core.settings().clone();
+            core.host.settings_changed("", &settings);
+        }
+        ("settings", "signout") => core.sign_out(),
         ("settings", "hear") => if let Some(tone) = value.as_str().filter(|t| crate::core::TONES.contains(t)) { play(tone, core.settings().volume()) },
         ("unlock", "ready") => if let Some(window) = core.host.window("unlock") {
             if let Some(pop) = core.host.pop.take() { let _ = core.host.app.emit_to("unlock", "update", pop); }
@@ -647,7 +769,7 @@ fn main() {
             std::thread::spawn(move || watch_updates(updates));
             Ok(())
         })
-        .build(tauri::generate_context!()).expect("Cheevio couldn't start")
+        .build(tauri::generate_context!()).expect("Cheevio Companion couldn't start")
         // No window open: the tray keeps the app alive.
         .run(|_, event| if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event { api.prevent_exit(); });
 }

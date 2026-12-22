@@ -36,6 +36,15 @@ fn get(path: &str, params: &[(&str, String)]) -> Result<(u16, Value), AskError> 
     Ok((status, body))
 }
 
+/// A Cheevio account action (POST /account/<action>, worker/accounts.js): its status and answer.
+pub fn account(action: &str, body: &Value, session: Option<&str>) -> Result<(u16, Value), AskError> {
+    let mut request = agent().post(format!("{HELPER}/account/{action}")).header("Origin", ORIGIN);
+    if let Some(token) = session { request = request.header("X-Cheevio-Session", token); }
+    let mut response = request.send_json(body).map_err(|_| AskError::Net)?;
+    let status = response.status().as_u16();
+    Ok((status, response.body_mut().read_json().unwrap_or(Value::Null)))
+}
+
 /// The first `bits` bits of SHA-256(salt + n) must be zero. Returns n.
 pub fn solve_puzzle(salt: &str, bits: u32) -> u64 {
     (0u64..).find(|n| {
@@ -75,7 +84,7 @@ pub fn defs(appid: u32) -> Result<Vec<Def>, AskError> {
     let data = ask("/game", &[("appid", appid.to_string())])?;
     Ok(data["achievements"].as_array().into_iter().flatten().filter_map(|a| Some(Def {
         id: a["id"].as_str()?.to_string(), name: a["name"].as_str().unwrap_or("").to_string(), percent: a["percent"].as_f64(),
-        hidden: a["hidden"] == true, icon: a["iconGray"].as_str().or(a["icon"].as_str()).filter(|url| !url.is_empty()).map(str::to_string),
+        description: a["description"].as_str().unwrap_or("").to_string(), hidden: a["hidden"] == true, icon: a["iconGray"].as_str().or(a["icon"].as_str()).filter(|url| !url.is_empty()).map(str::to_string),
         unlocked_icon: a["icon"].as_str().filter(|url| !url.is_empty()).map(str::to_string),
     })).collect())
 }

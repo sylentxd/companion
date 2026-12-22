@@ -11,13 +11,17 @@ execSync(".\\build.cmd node node_modules/@tauri-apps/cli/tauri.js build", { stdi
 
 const version = fs.readFileSync("src-tauri/Cargo.toml", "utf8").match(/^version = "(.+)"/m)[1];
 const folder = path.join(process.env.CARGO_TARGET_DIR || "src-tauri/target", "release/bundle/nsis");
-const setup = `Cheevio_${version}_x64-setup.exe`;
+const built = `Cheevio Companion_${version}_x64-setup.exe`;
+// One name for every version, so the site's link to the newest release's file always works
+// (and no space: GitHub turns spaces in file names into dots, and the update link would miss).
+const setup = "Cheevio-Companion-setup.exe";
+for (const end of ["", ".sig"]) fs.renameSync(path.join(folder, built + end), path.join(folder, setup + end));
 const latest = {
   version,
   pub_date: new Date().toISOString(),
   platforms: { "windows-x86_64": {
     signature: fs.readFileSync(path.join(folder, setup + ".sig"), "utf8"),
-    url: `https://github.com/sylentxd/cheevio-app/releases/download/v${version}/${setup}`,
+    url: `https://github.com/sylentxd/companion/releases/download/v${version}/${setup}`,
   } },
 };
 fs.writeFileSync(path.join(folder, "latest.json"), JSON.stringify(latest, null, 2));
