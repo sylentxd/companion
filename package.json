@@ -1,6 +1,6 @@
 {
   "name": "cheevio-app",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Cheevio companion: a small tray app that shows the achievements you have left in the game you are running.",
   "scripts": {
     "start": ".\\build.cmd node node_modules/@tauri-apps/cli/tauri.js dev",
