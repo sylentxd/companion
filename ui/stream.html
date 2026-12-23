@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cheevio stream card</title>
+  <!-- Stream mode's card, for a Browser source in OBS (src-tauri/src/stream.rs serves it). See-through around the card. -->
+  <link href="fonts/geom.css" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; }
+    html, body { background: transparent; height: 100%; overflow: hidden; }
+    body { padding: 10px; color: #fff; font: 16px "Geom", system-ui, "Segoe UI", sans-serif; }
+    /* At the bottom left of the source; as wide as it, up to a card's width. */
+    .card { position: absolute; left: 10px; bottom: 10px; width: min(470px, calc(100% - 20px)); padding: 20px 22px; border-radius: 20px;
+      background: rgba(7,7,7,.88); border: 1px solid rgba(255,255,255,.12); transition: opacity .4s; }
+    .card.off { opacity: 0; }
+    .game { font-size: 26px; font-weight: 700; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nums { display: flex; justify-content: space-between; margin: 10px 0 8px; font-size: 19px; color: #d0d0d0; font-variant-numeric: tabular-nums; }
+    .nums b { color: #6ee0c0; }
+    .track { height: 9px; border-radius: 99px; background: rgba(255,255,255,.18); overflow: hidden; }
+    .fill { height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, #09bc8a, #6ee0c0); transition: width .6s ease; }
+    .perfect .nums, .perfect .nums b { color: #ff5c86; }
+    .perfect .fill { background: linear-gradient(90deg, #aa0030, #ff5c86); }
+    .goal { display: flex; gap: 14px; align-items: center; margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.1); }
+    .goal[hidden] { display: none; }
+    .goal img { width: 54px; height: 54px; border-radius: 11px; border: 2px solid; flex: none; }
+    .goal .t { min-width: 0; }
+    .k { color: #ff5c86; font-size: 14px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; font-variant-numeric: tabular-nums; }
+    .n { font-size: 21px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .d { color: #b5b5b5; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <div class="card off" id="card">
+    <p class="game" id="game"></p>
+    <p class="nums"><span id="of"></span><b id="pct"></b></p>
+    <div class="track"><div class="fill" id="fill"></div></div>
+    <div class="goal" id="goal" hidden><div class="t"><p class="k">Hunting now · <span id="time"></span></p><p class="n" id="name"></p><p class="d" id="desc"></p></div></div>
+  </div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    // As companion.html: bandColor, clock.
+    const bandColor = (p) => p == null ? "#4a4a4a" : p <= 1 ? "#f5c542" : p <= 5 ? "#c084fc" : p <= 10 ? "#60a5fa" : p <= 25 ? "#4cd964" : "#8a8a8a";
+    const clock = (ms) => { const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+      return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); };
+    function draw(v) {
+      $("card").classList.toggle("off", !v.game);
+      if (!v.game) return;   // (it fades out with what it showed)
+      const perfect = v.unlocked >= v.total, g = v.goal;
+      const pct = Math.round((v.unlocked / v.total) * 100) + "%";
+      $("card").classList.toggle("perfect", perfect);
+      $("game").textContent = v.game;
+      $("of").textContent = perfect ? "All unlocked!" : v.unlocked + " / " + v.total;
+      $("pct").textContent = $("fill").style.width = pct;
+      $("goal").hidden = !g;
+      if (!g) return;
+      $("time").textContent = clock(g.focusMs + Math.max(0, Date.now() - v.at));
+      $("name").textContent = g.name;
+      $("desc").textContent = g.desc ?? "";
+      let img = $("goal").querySelector("img");
+      if (img?.dataset.src !== (g.icon ?? undefined)) {
+        img?.remove();
+        if (g.icon) {
+          img = new Image();
+          img.alt = "";
+          img.dataset.src = g.icon;
+          img.src = g.icon;
+          img.onerror = () => { img.style.display = "none"; };
+          $("goal").prepend(img);
+        }
+      }
+      if (g.icon) img.style.borderColor = bandColor(g.percent) + "88";
+    }
+    // Once a second: what the app says now. The app closed: the card goes, and comes back with it.
+    async function look() {
+      try { draw(await (await fetch("state")).json()); } catch { draw({}); }
+      setTimeout(look, 1000);
+    }
+    look();
+  </script>
+</body>
+</html>

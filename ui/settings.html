@@ -85,6 +85,8 @@
     #acct-cancel { font-weight: 500; }
     .hint.bad { color: #ffb3c4; }
     .version { text-align: center; color: #555; font-size: 11px; margin: 14px 0 2px; }
+    .link { flex: 1; min-width: 0; background: #111; border: 1px solid var(--line); border-radius: 8px; color: var(--text-soft);
+      font: 12px "Geom", sans-serif; padding: 5px 8px; outline: none; }
     .time { display: flex; align-items: center; gap: 6px; color: #7a7a7a; }
   </style>
 </head>
@@ -166,6 +168,15 @@
           <button type="button" class="key" id="acct"></button></div>
         <div class="row" id="friends-row" hidden><label><span class="lbl">Friend alerts<span class="hint">What friends unlock in your game</span></span>
           <input type="checkbox" class="switch" data-key="friendAlerts"></label></div>
+      </div>
+
+      <h2>Stream</h2>
+      <div class="group">
+        <div class="row"><label><span class="lbl">Stream mode<span class="hint" id="stream-hint">Your game and goal, as a card in OBS</span></span>
+          <input type="checkbox" class="switch" data-key="streamMode"></label></div>
+        <div class="row stack" id="stream-row" hidden>
+          <span class="time"><input class="link" id="stream-link" readonly aria-label="Link for OBS"><button type="button" class="key" id="stream-copy">Copy</button></span>
+          <span class="hint">In OBS, add a Browser source and paste this link. Width 490, height 270.</span></div>
       </div>
 
       <div id="sw-group" hidden>
@@ -260,6 +271,12 @@
       acct.disabled = Boolean(signingIn);
       signedIn = Boolean(s.account);
       document.getElementById("acct-cancel").hidden = !signingIn;
+      // Stream mode: its link, once it's on (none: it couldn't start).
+      document.getElementById("stream-row").hidden = !s.streamLink;
+      document.getElementById("stream-link").value = s.streamLink ?? "";
+      const failed = s.streamMode && !s.streamLink, said = document.getElementById("stream-hint");
+      said.textContent = failed ? "Couldn't start. Turn it off and on again." : "Your game and goal, as a card in OBS";
+      said.classList.toggle("bad", Boolean(failed));
       // The screen: only with more than one.
       const screens = s.screens ?? [], pick = document.getElementById("screen");
       document.getElementById("screen-row").hidden = screens.length < 2;
@@ -296,6 +313,12 @@
     });
     document.getElementById("acct").addEventListener("click", () => { if (signedIn) window.settings.signOut(); else if (!signingIn) window.settings.signIn(); });
     document.getElementById("acct-cancel").addEventListener("click", () => window.settings.cancelSignIn());
+    const copy = document.getElementById("stream-copy");
+    copy.addEventListener("click", () => {
+      document.getElementById("stream-link").select();
+      copy.textContent = document.execCommand("copy") ? "Copied" : "Press Ctrl+C";
+      setTimeout(() => { copy.textContent = "Copy"; }, 2000);
+    });
     document.getElementById("close-btn").addEventListener("click", () => window.settings.close());
     // The fade at the bottom while more is below: on scroll, and when the window or a card changes size.
     const main = document.querySelector("main");

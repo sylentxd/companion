@@ -223,6 +223,17 @@
     .recap button { flex: 1; border-radius: 9px; padding: 7px; font: 600 12px Geom, sans-serif; border: 1px solid #2a2a2a; background: #151515;
       color: #ddd; cursor: pointer; }
     .recap button.go { background: linear-gradient(90deg, #aa0030, #ff5c86); border: none; color: #fff; }
+    /* Hunters' warnings on an achievement (the site's, in its colors): a line of their own under it. */
+    .goal { flex-wrap: wrap; }
+    li:has(.warns) { flex-wrap: wrap; }
+    .warns { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px; margin: -5px 0 0 44px; }
+    .goal .warns { margin-left: 28px; }
+    .warn { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; white-space: nowrap;
+      color: var(--w); background: color-mix(in srgb, var(--w) 13%, transparent); border: 1px solid color-mix(in srgb, var(--w) 40%, transparent); }
+    .warn svg { width: 10px; height: 10px; flex: none; }
+    .warn--miss { --w: var(--legendary); }
+    .warn--online { --w: var(--rare); }
+    .warn--gone { --w: #ff6b6b; }
     /* Focus: the target on an achievement makes it the goal (the goal card's: stops it). */
     .aim { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #2a2a2a; background: #151515; color: #8a8a8a;
       display: grid; place-items: center; flex: none; cursor: pointer; }
@@ -304,6 +315,14 @@
         : names[0] + ", " + names[1] + " and " + (names.length - 2) + " more have it";
       return '<span class="fr"><span class="avs">' + avs + "</span>" + esc(said) + "</span>";
     }
+    // What hunters say about it (core.rs: warnings), as on the site (js/app.js: MARK_KINDS).
+    const WARNINGS = {
+      gone: ["Can't be unlocked anymore", '<circle cx="12" cy="12" r="9"/><path d="m5.8 5.8 12.4 12.4"/>'],
+      miss: ["Can be missed", '<path d="M12 4 2.8 20h18.4Z"/><path d="M12 10.5v4M12 17.3v.1"/>'],
+      online: ["Needs other players", '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-4 3.2-6 6.5-6s5.7 2 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5c2 .8 3.1 2.7 3.5 5.5"/>'],
+    };
+    const warnHtml = (kinds) => !kinds || !kinds.length ? "" : '<span class="warns">' + kinds.map((k) => '<span class="warn warn--' + k + '" title="Hunters on Cheevio say so">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + WARNINGS[k][1] + "</svg>" + WARNINGS[k][0] + "</span>").join("") + "</span>";
     // The weekly goal: a ring of unlocks this week.
     function weekHtml(w) {
       if (!w) return "";
@@ -405,7 +424,7 @@
         html += '<div class="goal" data-url="' + esc(v.url) + '">' + PIN + '<span class="body"><span class="k">Focus · <span class="tm" data-focus>' + clock(g.focusMs ?? 0) + "</span></span>" +
           '<span class="name' + (g.name === "Hidden achievement" ? " hidden-name" : "") + '">' + esc(g.name) + "</span>" +
           (g.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(g.percent)) + "</span>") + aboutHtml(g) + friendsHtml(g.friends) + "</span>" +
-          aimHtml(v.appid, g, true) + guideHtml(g.guide) + "</div>";
+          aimHtml(v.appid, g, true) + guideHtml(g.guide) + warnHtml(g.warn) + "</div>";
       }
       if (v.challenge) {
         const ch = v.challenge;
@@ -425,7 +444,7 @@
             '<span class="body"><span class="name' + (hidden ? " hidden-name" : "") + '">' + esc(a.name) + "</span>" +
             (a.percent == null ? "" : '<span class="rare" style="color:' + c + '">' + esc(rarity(a.percent)) + "</span>") +
             aboutHtml(a) + friendsHtml(a.friends) + "</span>" + penHtml(v.appid, a) + aimHtml(v.appid, a, false) + guideHtml(a.guide) + '<span class="star' + (a.hunted ? " hunted" : "") + '" data-appid="' + esc(v.appid) +
-            '" data-id="' + esc(a.id) + '" title="' + (a.hunted ? "Hunting: click to stop" : "Hunt it") + '">' + (a.hunted ? "★" : "☆") + "</span></li>";
+            '" data-id="' + esc(a.id) + '" title="' + (a.hunted ? "Hunting: click to stop" : "Hunt it") + '">' + (a.hunted ? "★" : "☆") + "</span>" + warnHtml(a.warn) + "</li>";
         }
         html += "</ul>";
       }

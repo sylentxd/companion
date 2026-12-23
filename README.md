@@ -16,6 +16,8 @@
 - **Knows what you're playing:** start a Steam game and it shows your progress and what's left, rarest first.
 - **Unlock pop-ups:** the moment Steam notes an unlock, with how rare it is.
 - **A goal to chase:** star the achievements you want and pin one as your goal.
+- **Warnings from other hunters:** what can be missed, needs other players, or can't be unlocked anymore.
+- **Stream mode:** a card for OBS with your game, progress and goal.
 - **The weekly challenge:** your points and your place, without leaving the game.
 - **Stays out of the way:** see-through, click-through, a mini bar, and quiet hours at night.
 - **Nothing to sign in to:** it reads Steam's own files on your PC and never changes them.
@@ -67,7 +69,8 @@ them. With Rust installed the usual way instead, `build.cmd` just uses that.
   game is running.
 - `src-tauri/src/helper.rs`: questions to Cheevio's helper, and its daily puzzle.
 - `src-tauri/src/main.rs`: the desktop side — windows, tray, hotkey, toasts, Start with Windows.
-- `ui/`: the three windows, and `bridge.js`, their messages to and from the app.
+- `src-tauri/src/stream.rs`: stream mode, a tiny web server for this PC only (`ui/stream.html`, port 28455).
+- `ui/`: the windows, and `bridge.js`, their messages to and from the app.
 - `CHEEVIO_USERDATA` (another data folder, side by side with the real app) and `CHEEVIO_STEAM_DIR`
   (another Steam folder) are for testing.
 

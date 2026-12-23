@@ -1,6 +1,6 @@
 [package]
 name = "cheevio"
-version = "1.0.4"
+version = "1.0.5"
 description = "Cheevio companion: the achievements you have left in the game you are running."
 edition = "2021"
 

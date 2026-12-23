@@ -9,6 +9,7 @@
 mod core;
 mod helper;
 mod steam;
+mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +34,7 @@ const KEPT_HIDDEN: Duration = Duration::from_secs(60); // a hidden window is rea
 enum Msg {
     Tick, Game(Option<steam::Game>), Local,
     Answer(u64, Result<Answer, AskError>), Defs(u32, Vec<Def>), Challenge(String, Value), Art(u32, String),
-    SignedIn(String, String), Synced(Option<Value>), Signing, Friends(u32, Value),
+    SignedIn(String, String), Synced(Option<Value>), Signing, Friends(u32, Value), Marks(u32, Value),
     Page { window: String, action: String, value: Value },
     Toggle, Show, Menu, Moved, Hide(&'static str), Quit,
 }
@@ -102,6 +103,8 @@ struct Desk {
     badge: Option<u64>,           // the number on the tray icon
     pop_place: ([f64; 4], String), // the popup's screen (its work area) and where on it
     signing: Signing,             // a sign-in under way (start_sign_in)
+    stream: Option<stream::Stream>, // stream mode's card for OBS, while it's on
+    stream_state: stream::State,  // what it shows
 }
 
 /// Signing in to a Cheevio account: the code the site is to show (None: not under way), or what went wrong.
@@ -157,6 +160,18 @@ impl Desk {
     }
 
     fn shown(&self) -> bool { self.wanted }
+
+    /// Stream mode on or off, as the settings say.
+    fn follow_stream(&mut self, settings: &Settings) {
+        if !settings.flag("streamMode") { self.stream = None; return; }
+        if self.stream.is_some() { return; }
+        let app = self.app.clone();
+        let files = move |name: &str| app.asset_resolver().get(name.to_string()).map(|file| (file.bytes, file.mime_type));
+        match stream::Stream::start(stream::PORT, self.stream_state.clone(), files) {
+            Ok(stream) => self.stream = Some(stream),
+            Err(error) => log(&format!("stream mode: {error}")),
+        }
+    }
 
     /// Where the popup goes, at this size.
     fn pop_spot(&self, (pw, ph): (f64, f64)) -> (f64, f64) {
@@ -303,6 +318,11 @@ impl Host for Desk {
         let bus = self.bus.clone();
         std::thread::spawn(move || if let Ok(defs) = helper::defs(appid) { let _ = bus.send(Msg::Defs(appid, defs)); });
     }
+    fn ask_marks(&mut self, appid: u32) {
+        let bus = self.bus.clone();
+        std::thread::spawn(move || if let Ok((200, answer)) = helper::account("hunt-notes", &json!({ "appid": appid }), None) { let _ = bus.send(Msg::Marks(appid, answer)); });
+    }
+    fn stream(&mut self, shown: Value) { if let Ok(mut state) = self.stream_state.lock() { *state = shown.to_string(); } }
     fn view(&mut self, view: Value) { let _ = self.app.emit_to("companion", "update", view); }
     fn status(&mut self, text: &str, left: Option<u64>) {
         let short: String = text.chars().take(120).collect(); // (as much as Windows shows)
@@ -331,7 +351,9 @@ impl Host for Desk {
             }
             if !self.shown() { put_on_screen(&window, false); } // (changing a hidden window can bring it out)
         }
+        if key == "streamMode" { self.follow_stream(settings); }
         let mut panel = settings.panel();
+        panel["streamLink"] = json!(self.stream.as_ref().map(stream::Stream::link));
         panel["startWithWindows"] = json!(startup::is_on());
         if let Ok(state) = self.signing.lock() { (panel["signingIn"], panel["signInError"]) = (json!(state.0), json!(state.1)); }
         // The screens to choose from (only with more than one).
@@ -602,12 +624,14 @@ fn watch_updates(app: AppHandle) {
 fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
     introduce(&folder);
     let account = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let desk = Desk { app: app.clone(), bus: bus.clone(), hidden_at: HashMap::new(), wanted: false, ready: false, moved_at: None, pop: None, badge: None, pop_place: ([0.0; 4], String::new()), signing: Default::default() };
+    let desk = Desk { app: app.clone(), bus: bus.clone(), hidden_at: HashMap::new(), wanted: false, ready: false, moved_at: None, pop: None, badge: None, pop_place: ([0.0; 4], String::new()), signing: Default::default(),
+        stream: None, stream_state: std::sync::Arc::new(std::sync::Mutex::new("{}".into())) };
     let mut core = Core::new(desk, folder.join("companion-data.json"));
     if startup::take_over(core.settings().login_path()) {
         let exe = std::env::current_exe().map(|exe| exe.display().to_string()).unwrap_or_default();
         core.set_setting("loginPath", json!(exe));
     }
+    { let settings = core.settings().clone(); core.host.follow_stream(&settings); }
     bind(&app, None, core.settings().hotkey(), &bus);
     // (The first start: the window and its tip, so a new user sees where Cheevio is.)
     if core.settings().flag("showOnStart") || core.welcome_due() { let settings = core.settings().clone(); core.host.reveal(&settings); }
@@ -645,6 +669,7 @@ fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
             }
             Msg::Synced(theirs) => core.sync_came(theirs),
             Msg::Friends(appid, answer) => core.friends_came(appid, answer),
+            Msg::Marks(appid, answer) => core.marks_came(appid, answer),
             Msg::Signing => { let settings = core.settings().clone(); core.host.settings_changed("", &settings); }
             Msg::Moved => core.host.moved_at = Some(Instant::now()),
             Msg::Hide(label) => core.host.hide(label),

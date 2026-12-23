@@ -65,6 +65,10 @@ pub trait Host {
     fn near_done(&self, accountid: &str) -> Vec<(Game, usize, usize)>;
     /// A game's achievements, for the hunt list; `defs_came` gets them.
     fn ask_defs(&mut self, appid: u32);
+    /// What hunters said about a game's achievements (the site's warnings): `marks_came` gets it.
+    fn ask_marks(&mut self, appid: u32);
+    /// What stream mode's card shows (stream.rs).
+    fn stream(&mut self, shown: Value);
     fn view(&mut self, view: Value);
     /// The tray's tooltip, and its badge: how many achievements are left in the game running (None: no number).
     fn status(&mut self, text: &str, left: Option<u64>);
@@ -164,7 +168,7 @@ impl Settings {
     pub fn panel(&self) -> Value {
         json!({ "quietHours": self.flag("quietHours"), "quietFrom": self.hour("quietFrom"), "quietTo": self.hour("quietTo"),
             "showOnStart": self.flag("showOnStart"), "clickThrough": self.flag("clickThrough"),
-            "autoFade": self.flag("autoFade"), "fadeLevel": self.fade_level(), "miniMode": self.flag("miniMode"),
+            "autoFade": self.flag("autoFade"), "fadeLevel": self.fade_level(), "miniMode": self.flag("miniMode"), "streamMode": self.flag("streamMode"),
             "sound": self.flag("sound"), "tone": self.tone(), "volume": self.volume(), "popupAt": self.popup_at(), "size": self.size(),
             "hotkey": self.hotkey(), "screen": self.screen(), "version": env!("CARGO_PKG_VERSION"), "account": self.text("accountName"),
             "weekGoal": self.week_goal(), "friendAlerts": self.flag("friendAlerts") })
@@ -172,7 +176,7 @@ impl Settings {
     /// Whether this is a value the setting can have.
     fn fits(key: &str, value: &Value) -> bool {
         match key {
-            "quietHours" | "showOnStart" | "clickThrough" | "autoFade" | "miniMode" | "sound" | "friendAlerts" => value.is_boolean(),
+            "quietHours" | "showOnStart" | "clickThrough" | "autoFade" | "miniMode" | "sound" | "friendAlerts" | "streamMode" => value.is_boolean(),
             "weekGoal" => value.as_u64().is_some_and(|n| n <= 500),
             "quietFrom" | "quietTo" => value.as_u64().is_some_and(|h| h < 24),
             "fadeLevel" => value.is_number(),
@@ -253,6 +257,8 @@ pub struct Core<H: Host> {
     friends_asked: Option<i64>,       // when it was asked last (ms)
     friends_asks: u32,                // asks since the game started (who has which: every FRIENDS_HAVE_EVERY)
     friends_seen: i64,                // friends' news up to here was closed (ms)
+    marks: HashMap<u32, Value>,       // hunters' warnings on each game's achievements (the helper's hunt-notes answer)
+    marks_asked: Option<u32>,         // the game they were asked for (again at each start of a game)
     recap: Option<Value>,             // the last session's recap, till it's closed or another game starts
 }
 
@@ -260,6 +266,13 @@ pub struct Core<H: Host> {
 fn guide(appid: u32, name: &str) -> String {
     let query: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     format!("https://steamcommunity.com/app/{appid}/guides/?searchText={query}")
+}
+/// Stream mode's card from a game view (ui/stream.html): nothing but the game, its progress and the goal ({}: no game).
+fn stream_view(view: &Value) -> Value {
+    if view["state"] != "ready" || view["total"].as_u64().unwrap_or(0) == 0 { return json!({}); }
+    let goal = Some(&view["goal"]).filter(|goal| goal.is_object()).map(|goal| json!({ "name": goal["name"], "desc": goal["desc"],
+        "icon": if goal["icon"].is_string() { &goal["icon"] } else { &goal["unlockedIcon"] }, "percent": goal["percent"], "focusMs": goal["focusMs"] }));
+    json!({ "game": view["gameName"], "unlocked": view["unlocked"], "total": view["total"], "goal": goal, "at": view["at"] })
 }
 fn pct(percent: Option<f64>) -> String { percent.map_or(String::new(), |p| format!(" ({p}%)")) }
 fn plural(n: usize, one: &str) -> String { format!("{n} {one}{}", if n == 1 { "" } else { "s" }) }
@@ -273,7 +286,7 @@ impl<H: Host> Core<H> {
         let (store, data) = Store::open(file);
         let mut core = Core { host, store, data, identities: vec![], identity: None, running: None, session: None, looked_at: None,
             known: None, list: None, defs: HashMap::new(), renewed: None, pending: None, jobs: 0, mode: Mode::Game, game_view: Value::Null, challenge: None, challenge_asked: None, arts: HashMap::new(),
-            friends: None, friends_asked: None, friends_asks: 0, friends_seen: 0, recap: None };
+            friends: None, friends_asked: None, friends_asks: 0, friends_seen: 0, marks: HashMap::new(), marks_asked: None, recap: None };
         core.find_identity();
         core
     }
@@ -301,6 +314,7 @@ impl<H: Host> Core<H> {
 
     pub fn game_changed(&mut self, game: Option<Game>) {
         (self.friends_asked, self.friends_asks) = (None, 0); // (another game: its friends' news at once)
+        self.marks_asked = None;
         self.running = game;
         self.refresh();
     }
@@ -500,6 +514,19 @@ impl<H: Host> Core<H> {
         }
         self.friends = Some((appid, answer));
         self.redraw_game();
+    }
+
+    /// A game's warnings came (worker/social.js: huntNotes).
+    pub fn marks_came(&mut self, appid: u32, answer: Value) {
+        self.marks.insert(appid, answer);
+        self.redraw_game();
+    }
+
+    /// What hunters say about an achievement, the worst first (the site's MARK_KINDS).
+    fn warnings(&self, appid: u32, id: &str) -> Vec<&'static str> {
+        let Some(said) = self.marks.get(&appid) else { return vec![] };
+        [("gone", &said["marks"]["gone"]), ("miss", &said["missable"]), ("online", &said["marks"]["online"])].into_iter()
+            .filter(|(_, marks)| marks[id]["count"].as_i64().unwrap_or(0) > 0).map(|(kind, _)| kind).collect()
     }
 
     /// Friends' news closed: only newer news shows.
@@ -796,6 +823,7 @@ impl<H: Host> Core<H> {
     /// Game views are kept always, but reach the window only in game mode: a look mustn't pull anyone out of a list.
     fn show(&mut self, view: Value) {
         self.game_view = view.clone();
+        self.host.stream(stream_view(&view));
         if self.mode == Mode::Game { self.deliver(view.clone()); }
         let text = match view["state"].as_str() {
             Some("ready") => {
@@ -830,6 +858,10 @@ impl<H: Host> Core<H> {
             self.arts.insert(game.appid, None);
             self.host.ask_art(game.appid);
         }
+        if self.marks_asked != Some(game.appid) {
+            self.marks_asked = Some(game.appid);
+            self.host.ask_marks(game.appid);
+        }
         let (Some(list), Some(who)) = (&self.list, &self.identity) else { return };
         let hunts = self.data.hunts.get(&game.appid.to_string()).cloned().unwrap_or_default();
         // Friends (Friend alerts on): who has which, and their latest unlock here, while it's news and not closed.
@@ -858,6 +890,8 @@ impl<H: Host> Core<H> {
                 "name": if hidden { "Hidden achievement" } else { &a.name }, "guide": guide(game.appid, if hidden { "" } else { &a.name }),
                 "desc": if hidden { None } else { Some(desc).filter(|d| !d.is_empty()) }, "reveal": reveal,
                 "memo": self.data.notes.get(&format!("{}:{}", game.appid, a.id)),
+                // (A hidden one's: they could give it away.)
+                "warn": if hidden { vec![] } else { self.warnings(game.appid, &a.id) },
                 "friends": friends.map_or(Value::Null, |f| f["have"][&a.id].clone()) })
         };
         // The goal (still locked) on top; not again in the list.

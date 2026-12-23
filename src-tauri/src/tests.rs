@@ -8,7 +8,7 @@ use std::path::PathBuf;
 const HK: u32 = 367520;
 fn at(day: u32, h: u32, m: u32) -> DateTime<Local> { Local.with_ymd_and_hms(2026, 12, day, h, m, 0).unwrap() }
 
-struct Fake { now: DateTime<Local>, toasts: Vec<String>, chimes: usize, jobs: Vec<Job>, defs: Vec<u32>, arts: Vec<u32>, synced: Vec<Value>, shared: Vec<Value>, friend_asks: Vec<(u32, bool)>, view: Value, states: Vec<String>, local: HashMap<String, HashMap<String, i64>>, left: Option<u64> }
+struct Fake { now: DateTime<Local>, toasts: Vec<String>, chimes: usize, jobs: Vec<Job>, defs: Vec<u32>, arts: Vec<u32>, synced: Vec<Value>, shared: Vec<Value>, friend_asks: Vec<(u32, bool)>, marks: Vec<u32>, streamed: Value, view: Value, states: Vec<String>, local: HashMap<String, HashMap<String, i64>>, left: Option<u64> }
 impl Host for Fake {
     fn now(&self) -> DateTime<Local> { self.now }
     fn popup(&mut self, text: &str, pop: Value) { assert!(pop["kind"].is_string() && pop["at"].is_string() && pop["url"].is_string()); self.toasts.push(text.into()); }
@@ -22,6 +22,8 @@ impl Host for Fake {
     fn ask_friends(&mut self, _: &str, appid: u32, have: bool) { self.friend_asks.push((appid, have)); }
     fn near_done(&self, _: &str) -> Vec<(Game, usize, usize)> { vec![(Game { appid: 620, name: "Portal 2".into() }, 47, 51)] }
     fn ask_defs(&mut self, appid: u32) { self.defs.push(appid); }
+    fn ask_marks(&mut self, appid: u32) { self.marks.push(appid); }
+    fn stream(&mut self, shown: Value) { self.streamed = shown; }
     fn view(&mut self, view: Value) { self.states.push(view["state"].as_str().unwrap().into()); self.view = view; }
     fn status(&mut self, _: &str, left: Option<u64>) { self.left = left; }
     fn settings_changed(&mut self, _: &str, _: &Settings) {}
@@ -37,7 +39,7 @@ fn folder(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
-fn fake() -> Fake { Fake { now: at(22, 15, 0), toasts: vec![], chimes: 0, jobs: vec![], defs: vec![], arts: vec![], synced: vec![], shared: vec![], friend_asks: vec![], view: Value::Null, states: vec![], local: HashMap::new(), left: None } }
+fn fake() -> Fake { Fake { now: at(22, 15, 0), toasts: vec![], chimes: 0, jobs: vec![], defs: vec![], arts: vec![], synced: vec![], shared: vec![], friend_asks: vec![], marks: vec![], streamed: Value::Null, view: Value::Null, states: vec![], local: HashMap::new(), left: None } }
 fn core(name: &str) -> Core<Fake> { Core::new(fake(), folder(name).join("companion-data.json")) }
 fn game() -> Option<Game> { Some(Game { appid: HK, name: "Hollow Knight".into() }) }
 fn defs() -> Vec<Def> { (0..63).map(|i| Def { id: format!("A{i}"), name: format!("Ach {i}"), description: format!("Do {i}"), percent: Some(90.0 - i as f64), hidden: i == 60, icon: None, unlocked_icon: None }).collect() }
@@ -300,6 +302,54 @@ fn kv(value: &Value) -> Vec<u8> {
         (json!("idle"), json!(2), json!(21), json!(23), json!(63), json!("40m")));
     c.close_recap(); assert!(c.host.view["recap"].is_null());
     c.set_setting("weekGoal", json!(0)); c.refresh(); assert!(c.host.view["week"].is_null());
+}
+
+#[test] fn hunters_warnings() {
+    let mut c = core("marks"); c.game_changed(game()); answer(&mut c, list(21));
+    assert_eq!(c.host.marks, [HK]);
+    let warn = |c: &Core<Fake>, id: &str| c.host.view["next"].as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["warn"].clone();
+    assert_eq!(warn(&c, "A62"), json!([]));
+    c.marks_came(HK, json!({ "missable": { "A62": { "count": 2 }, "A60": { "count": 3 } }, "marks": { "gone": { "A62": { "count": 5 }, "A61": { "count": 0, "mine": true } }, "online": { "A61": { "count": 1 } } } }));
+    assert_eq!((warn(&c, "A62"), warn(&c, "A61")), (json!(["gone", "miss"]), json!(["online"])));
+    assert_eq!(warn(&c, "A60"), json!([])); // hidden: not given away
+    c.toggle_goal(HK, "A62"); assert_eq!(c.host.view["goal"]["warn"], json!(["gone", "miss"]));
+    c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.marks.len(), 1); // once a start, not every look
+    c.marks_came(HK, json!({ "missable": {} })); assert_eq!(c.host.view["goal"]["warn"], json!([])); // (an older helper's answer)
+}
+
+#[test] fn the_stream_card_shows_the_game_and_nothing_personal() {
+    let mut c = core("stream"); c.game_changed(game()); assert_eq!(c.host.streamed, json!({})); // loading
+    answer(&mut c, list(21)); c.toggle_goal(HK, "A40"); c.set_note(HK, "A40", "my note");
+    let s = c.host.streamed.clone();
+    assert_eq!((&s["game"], &s["unlocked"], &s["total"], &s["goal"]["name"]), (&json!("Hollow Knight"), &json!(21), &json!(63), &json!("Ach 40")));
+    assert!(!s.to_string().contains("7656119") && !s.to_string().contains("my note") && !s.to_string().contains("P1"));
+    c.toggle_goal(HK, "A40"); assert!(c.host.streamed["goal"].is_null());
+    c.set_view("history"); assert_eq!(c.host.streamed["game"], "Hollow Knight"); // a list open: the card stays
+    c.game_changed(None); answer(&mut c, list(21)); assert_eq!(c.host.streamed, json!({}));
+}
+
+#[test] fn the_stream_card_is_served_to_this_pc_only() {
+    use std::io::{Read, Write};
+    use crate::stream::{State, Stream};
+    let files = |name: &str| ["stream.html", "fonts/geom.css"].contains(&name).then(|| (name.as_bytes().to_vec(), "text/html".to_string()));
+    let state: State = std::sync::Arc::new(std::sync::Mutex::new("{\"game\":\"é\"}".into()));
+    let stream = Stream::start(0, state.clone(), files).unwrap();
+    let port: u16 = stream.link().trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
+    let ask = |line: &str, host: &str| {
+        let mut to = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(to, "{line} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut all = String::new(); to.read_to_string(&mut all).unwrap(); all
+    };
+    let ours = format!("127.0.0.1:{port}");
+    assert!(ask("GET /", &ours).ends_with("stream.html"));
+    assert!(ask("GET /fonts/geom.css", &format!("localhost:{port}")).ends_with("fonts/geom.css"));
+    assert!(ask("GET /state?x", &ours).ends_with("{\"game\":\"é\"}") && !ask("GET /state", &ours).contains("Access-Control"));
+    for (line, host) in [("GET /state", "evil.example"), ("GET /companion.html", &ours), ("GET /fonts/../settings.html", &ours), ("POST /state", &ours)] {
+        assert!(ask(line, host).starts_with("HTTP/1.1 404"), "{line} {host}");
+    }
+    drop(stream); // off: gone at once, and on again under the same link
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    assert!(Stream::start(port, state, files).is_ok());
 }
 
 #[test] fn base64_pictures() {
