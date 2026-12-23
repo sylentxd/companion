@@ -46,7 +46,7 @@
       $("card").classList.toggle("off", !v.game);
       if (!v.game) return;   // (it fades out with what it showed)
       const perfect = v.unlocked >= v.total, g = v.goal;
-      const pct = Math.round((v.unlocked / v.total) * 100) + "%";
+      const pct = Math.floor((v.unlocked / v.total) * 100) + "%";
       $("card").classList.toggle("perfect", perfect);
       $("game").textContent = v.game;
       $("of").textContent = perfect ? "All unlocked!" : v.unlocked + " / " + v.total;

@@ -20,6 +20,7 @@ const FRIENDS_EVERY_MS: i64 = 60 * 1000;    // friends' news in the game running
 const FRIENDS_HAVE_EVERY: u32 = 10;         // ...and who of them has which, every this many asks (it changes slowly)
 const FRIEND_NEWS_MS: i64 = 10 * 60 * 1000; // a friend's unlock is news this long
 const SHARED_MAX: usize = 5;                // unlocks told to the account at once, at most (a game can hand out dozens)
+const MARKS_RETRY_MS: i64 = 4 * 60 * 1000;   // hunters' warnings that didn't come, asked again after this (at the next look)
 const RECAP_ICONS: usize = 6;               // pictures of what was unlocked, on the session recap
 
 #[derive(Clone, Debug)]
@@ -258,7 +259,7 @@ pub struct Core<H: Host> {
     friends_asks: u32,                // asks since the game started (who has which: every FRIENDS_HAVE_EVERY)
     friends_seen: i64,                // friends' news up to here was closed (ms)
     marks: HashMap<u32, Value>,       // hunters' warnings on each game's achievements (the helper's hunt-notes answer)
-    marks_asked: Option<u32>,         // the game they were asked for (again at each start of a game)
+    marks_asked: Option<(u32, Option<i64>)>, // the game they were asked for (again at each start of a game), and when (ms; None: they came)
     recap: Option<Value>,             // the last session's recap, till it's closed or another game starts
 }
 
@@ -519,6 +520,7 @@ impl<H: Host> Core<H> {
     /// A game's warnings came (worker/social.js: huntNotes).
     pub fn marks_came(&mut self, appid: u32, answer: Value) {
         self.marks.insert(appid, answer);
+        if self.marks_asked.is_some_and(|(id, _)| id == appid) { self.marks_asked = Some((appid, None)); }
         self.redraw_game();
     }
 
@@ -858,15 +860,15 @@ impl<H: Host> Core<H> {
             self.arts.insert(game.appid, None);
             self.host.ask_art(game.appid);
         }
-        if self.marks_asked != Some(game.appid) {
-            self.marks_asked = Some(game.appid);
+        let now = self.ms();
+        if self.marks_asked.is_none_or(|(id, at)| id != game.appid || at.is_some_and(|at| now - at >= MARKS_RETRY_MS)) {
+            self.marks_asked = Some((game.appid, Some(now)));
             self.host.ask_marks(game.appid);
         }
         let (Some(list), Some(who)) = (&self.list, &self.identity) else { return };
         let hunts = self.data.hunts.get(&game.appid.to_string()).cloned().unwrap_or_default();
         // Friends (Friend alerts on): who has which, and their latest unlock here, while it's news and not closed.
         let friends = self.friends.as_ref().filter(|(id, _)| *id == game.appid && self.data.settings.flag("friendAlerts")).map(|(_, f)| f);
-        let now = self.ms();
         let news = friends.and_then(|f| f["unlocks"].as_array()).and_then(|all| all.iter()
             .find(|u| u["at"].as_i64().is_some_and(|at| at > self.friends_seen && at > now - FRIEND_NEWS_MS)))
             .map(|u| {
@@ -877,8 +879,10 @@ impl<H: Host> Core<H> {
                     "icon": if hidden { Value::Null } else { u["icon"].clone() }, "at": u["at"] })
             });
         let mut next: Vec<&Ach> = list.iter().filter(|a| !a.achieved).collect();
-        // Hunted first, then rarest first.
+        // Hunted first, then rarest first; what can't be unlocked anymore last (not hunted).
+        let gone: HashSet<&str> = next.iter().filter(|a| !hunts.contains(&a.id) && self.warnings(game.appid, &a.id).contains(&"gone")).map(|a| a.id.as_str()).collect();
         next.sort_by(|a, b| hunts.contains(&b.id).cmp(&hunts.contains(&a.id))
+            .then(gone.contains(a.id.as_str()).cmp(&gone.contains(b.id.as_str())))
             .then(a.percent.unwrap_or(100.0).total_cmp(&b.percent.unwrap_or(100.0))));
         let item = |a: &Ach| {
             let def = self.def(game.appid, &a.id);

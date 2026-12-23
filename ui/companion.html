@@ -354,7 +354,7 @@
     // The site's progress bar; at 100% it turns pink like the site's perfect games.
     function progressHtml(v) {
       const perfect = v.total > 0 && v.unlocked >= v.total;
-      const pct = v.total ? Math.round((v.unlocked / v.total) * 100) : 0;
+      const pct = v.total ? Math.floor((v.unlocked / v.total) * 100) : 0;   // (100% only with all of them)
       return '<div class="progress' + (perfect ? " perfect" : "") + '">' +
         '<span class="of">' + (perfect ? "All unlocked!" : v.unlocked + " / " + v.total) + "</span>" +
         '<span class="track"><span class="fill" style="width:' + pct + '%"></span></span>' +

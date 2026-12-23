@@ -309,12 +309,20 @@ fn kv(value: &Value) -> Vec<u8> {
     assert_eq!(c.host.marks, [HK]);
     let warn = |c: &Core<Fake>, id: &str| c.host.view["next"].as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["warn"].clone();
     assert_eq!(warn(&c, "A62"), json!([]));
-    c.marks_came(HK, json!({ "missable": { "A62": { "count": 2 }, "A60": { "count": 3 } }, "marks": { "gone": { "A62": { "count": 5 }, "A61": { "count": 0, "mine": true } }, "online": { "A61": { "count": 1 } } } }));
-    assert_eq!((warn(&c, "A62"), warn(&c, "A61")), (json!(["gone", "miss"]), json!(["online"])));
+    c.marks_came(HK, json!({ "missable": { "A62": { "count": 2 }, "A59": { "count": 1 }, "A60": { "count": 3 } }, "marks": { "gone": { "A59": { "count": 5 }, "A61": { "count": 0, "mine": true } }, "online": { "A61": { "count": 1 } } } }));
+    assert_eq!((warn(&c, "A62"), warn(&c, "A61")), (json!(["miss"]), json!(["online"])));
+    let ids = |c: &Core<Fake>| c.host.view["next"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(&c), ["A62", "A61", "A60", "A58", "A57"]); // gone: no longer suggested
+    c.toggle_hunt(HK, "A59"); assert_eq!((ids(&c)[0].as_str(), warn(&c, "A59")), ("A59", json!(["gone", "miss"]))); // starred: on top all the same
+    c.toggle_hunt(HK, "A59");
     assert_eq!(warn(&c, "A60"), json!([])); // hidden: not given away
-    c.toggle_goal(HK, "A62"); assert_eq!(c.host.view["goal"]["warn"], json!(["gone", "miss"]));
-    c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.marks.len(), 1); // once a start, not every look
+    c.toggle_goal(HK, "A62"); assert_eq!(c.host.view["goal"]["warn"], json!(["miss"]));
+    c.refresh(); answer(&mut c, list(21)); c.host.now = at(22, 15, 30); c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.marks.len(), 1); // once a start, not every look
     c.marks_came(HK, json!({ "missable": {} })); assert_eq!(c.host.view["goal"]["warn"], json!([])); // (an older helper's answer)
+    // No answer came: asked again, but not at once.
+    let mut c = core("marks2"); c.game_changed(game()); answer(&mut c, list(21));
+    c.host.now = at(22, 15, 1); c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.marks.len(), 1);
+    c.host.now = at(22, 15, 5); c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.marks.len(), 2);
 }
 
 #[test] fn the_stream_card_shows_the_game_and_nothing_personal() {
