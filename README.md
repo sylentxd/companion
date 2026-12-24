@@ -168,7 +168,7 @@ them. With Rust installed the usual way instead, `build.cmd` just uses that.
 - **Log**: errors and crashes go to `cheevio.log` in the data folder.
 - **Start with Windows**: a switch in the settings panel.
 - **Update notice**: checks GitHub (`REPO` in main.rs) on start and every 6 h; a newer release
-  gets one toast, and a click opens the download page.
+  gets one toast, and a bar on every tab (a button in mini mode) till it's installed or put off with ×.
 - **One data folder** (`%APPDATA%/Cheevio`), the same as the Electron version's: stars, history
   and settings carry over.
 - **Little memory while hidden**: a window hidden for a minute is taken down, and made again

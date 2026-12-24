@@ -20,6 +20,8 @@
     settings: () => send("settings"),
     setView: (mode) => send("view", mode),
     welcomed: () => send("welcomed"),
+    update: () => send("update"),
+    updateLater: () => send("update-later"),
     setNote: (appid, id, text) => send("note", { appid, id, text }),
     friendsSeen: () => send("friends-seen"),
     closeRecap: () => send("recap-close"),

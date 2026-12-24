@@ -261,6 +261,7 @@ pub struct Core<H: Host> {
     marks: HashMap<u32, Value>,       // hunters' warnings on each game's achievements (the helper's hunt-notes answer)
     marks_asked: Option<(u32, Option<i64>)>, // the game they were asked for (again at each start of a game), and when (ms; None: they came)
     recap: Option<Value>,             // the last session's recap, till it's closed or another game starts
+    update: Value,                    // the newer version of this app: { version, busy, failed } (null: none, or put off)
 }
 
 /// Steam's guides for a game, searched for an achievement's name (none: the game's guides).
@@ -287,7 +288,7 @@ impl<H: Host> Core<H> {
         let (store, data) = Store::open(file);
         let mut core = Core { host, store, data, identities: vec![], identity: None, running: None, session: None, looked_at: None,
             known: None, list: None, defs: HashMap::new(), renewed: None, pending: None, jobs: 0, mode: Mode::Game, game_view: Value::Null, challenge: None, challenge_asked: None, arts: HashMap::new(),
-            friends: None, friends_asked: None, friends_asks: 0, friends_seen: 0, marks: HashMap::new(), marks_asked: None, recap: None };
+            friends: None, friends_asked: None, friends_asks: 0, friends_seen: 0, marks: HashMap::new(), marks_asked: None, recap: None, update: Value::Null };
         core.find_identity();
         core
     }
@@ -559,6 +560,12 @@ impl<H: Host> Core<H> {
     pub fn welcomed(&mut self) {
         self.data.welcomed = true;
         self.save();
+        self.redraw();
+    }
+
+    /// A newer version of this app, for the bar on every tab (null: put off till the next start).
+    pub fn set_update(&mut self, update: Value) {
+        self.update = update;
         self.redraw();
     }
 
@@ -846,6 +853,7 @@ impl<H: Host> Core<H> {
         view["fade"] = json!(if solid { 1.0 } else { set.fade_level() });
         view["steamid"] = json!(self.identity.as_ref().map(|who| &who.steamid));
         view["identities"] = self.identities.iter().map(|who| json!({ "steamid": who.steamid, "persona": who.persona })).collect();
+        if !self.update.is_null() { view["update"] = self.update.clone(); }
         if !self.data.welcomed { view["welcome"] = json!(set.hotkey()); }
         self.host.view(view);
     }

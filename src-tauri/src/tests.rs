@@ -132,6 +132,14 @@ fn history(c: &mut Core<Fake>) -> usize { c.set_view("history"); let n = c.host.
     c.host.now = at(23, 2, 30); c.game_changed(None); answer(&mut c, list(22)); assert!(feats(&c).as_array().unwrap().contains(&json!("overtime")));
 }
 
+#[test] fn a_newer_version_shows_on_every_tab_till_put_off() {
+    let mut c = core("update"); c.game_changed(game()); answer(&mut c, list(21)); assert!(c.host.view["update"].is_null());
+    c.set_update(json!({ "version": "9.0.0" })); assert_eq!((c.host.view["state"].clone(), c.host.view["update"]["version"].clone()), (json!("ready"), json!("9.0.0")));
+    for tab in ["hunts", "history", "game"] { c.set_view(tab); assert_eq!(c.host.view["update"]["version"], "9.0.0"); }
+    c.set_view("history"); c.set_update(json!({ "version": "9.0.0", "failed": true })); assert_eq!((c.host.view["state"].clone(), c.host.view["update"]["failed"].clone()), (json!("history"), json!(true)));
+    c.set_update(Value::Null); assert!(c.host.view["update"].is_null()); c.set_view("game"); assert!(c.host.view["update"].is_null());
+}
+
 #[test] fn stars_settings_and_sound() {
     let mut c = core("stars"); c.game_changed(game()); answer(&mut c, list(21)); assert_eq!(c.host.view["next"][0]["id"], "A62");
     c.toggle_hunt(HK, "A30"); assert_eq!((c.host.view["next"][0]["id"].clone(), c.host.view["next"][0]["hunted"].clone()), (json!("A30"), json!(true)));

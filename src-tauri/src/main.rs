@@ -34,7 +34,7 @@ const KEPT_HIDDEN: Duration = Duration::from_secs(60); // a hidden window is rea
 enum Msg {
     Tick, Game(Option<steam::Game>), Local,
     Answer(u64, Result<Answer, AskError>), Defs(u32, Vec<Def>), Challenge(String, Value), Art(u32, String),
-    SignedIn(String, String), Synced(Option<Value>), Signing, Friends(u32, Value), Marks(u32, Value),
+    SignedIn(String, String), Synced(Option<Value>), Signing, Friends(u32, Value), Marks(u32, Value), Update(Value),
     Page { window: String, action: String, value: Value },
     Toggle, Show, Menu, Moved, Hide(&'static str), Quit,
 }
@@ -590,27 +590,23 @@ fn watch(bus: Bus, account: std::sync::Arc<std::sync::Mutex<Option<String>>>) {
     }
 }
 
-/// A newer, signed version on GitHub: said once; a click installs it and opens the app again.
-fn watch_updates(app: AppHandle) {
+/// The newer version on GitHub, once one was found.
+static NEWER: std::sync::Mutex<Option<std::sync::Arc<tauri_plugin_updater::Update>>> = std::sync::Mutex::new(None);
+
+/// A newer, signed version on GitHub: said once, and in the companion's bar till it's installed.
+fn watch_updates(app: AppHandle, bus: Bus) {
     use tauri_plugin_updater::UpdaterExt;
     let mut said = String::new();
     loop {
         match app.updater().map(|u| tauri::async_runtime::block_on(u.check())) {
             Ok(Ok(Some(update))) if update.version != said => {
                 said = update.version.clone();
-                let title = format!("Version {said} is ready");
-                let update = std::sync::Arc::new(update);
-                let shown = tauri_winrt_notification::Toast::new(ID).title(&title)
+                if let Ok(mut newer) = NEWER.lock() { *newer = Some(std::sync::Arc::new(update)); }
+                let _ = bus.send(Msg::Update(json!({ "version": said })));
+                let clicks = bus.clone();
+                let shown = tauri_winrt_notification::Toast::new(ID).title(&format!("Version {said} is ready"))
                     .text1("Click to update: Cheevio Companion closes for a few seconds and opens again.")
-                    .on_activated(move |_| {
-                        let update = update.clone();
-                        std::thread::spawn(move || {
-                            if let Err(error) = tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {})) {
-                                log(&format!("update: {error}"));
-                            }
-                        });
-                        Ok(())
-                    }).show();
+                    .on_activated(move |_| { install_update(clicks.clone()); Ok(()) }).show();
                 if let Err(error) = shown { log(&format!("toast: {error}")); }
             }
             Ok(Err(error)) => log(&format!("update check: {error}")),
@@ -619,6 +615,22 @@ fn watch_updates(app: AppHandle) {
         }
         std::thread::sleep(Duration::from_secs(6 * 3600));
     }
+}
+
+/// Install the newer version and open the app again (the notice or the bar was clicked). It didn't work: the bar says so.
+fn install_update(bus: Bus) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(update) = NEWER.lock().ok().and_then(|newer| newer.clone()) else { return };
+    if BUSY.swap(true, SeqCst) { return; }
+    std::thread::spawn(move || {
+        let _ = bus.send(Msg::Update(json!({ "version": update.version, "busy": true })));
+        if let Err(error) = tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {})) {
+            log(&format!("update: {error}"));
+            let _ = bus.send(Msg::Update(json!({ "version": update.version, "failed": true })));
+        }
+        BUSY.store(false, SeqCst);
+    });
 }
 
 fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
@@ -670,6 +682,7 @@ fn engine(app: AppHandle, bus: Bus, inbox: Receiver<Msg>, folder: PathBuf) {
             Msg::Synced(theirs) => core.sync_came(theirs),
             Msg::Friends(appid, answer) => core.friends_came(appid, answer),
             Msg::Marks(appid, answer) => core.marks_came(appid, answer),
+            Msg::Update(update) => core.set_update(update),
             Msg::Signing => { let settings = core.settings().clone(); core.host.settings_changed("", &settings); }
             Msg::Moved => core.host.moved_at = Some(Instant::now()),
             Msg::Hide(label) => core.host.hide(label),
@@ -744,6 +757,8 @@ fn page(core: &mut Core<Desk>, window: &str, action: &str, value: Value, bus: &B
         ("companion", "view") => core.set_view(value.as_str().unwrap_or("")),
         ("companion", "hide") => core.host.hide("companion"),
         ("companion", "welcomed") => core.welcomed(),
+        ("companion", "update") => install_update(bus.clone()),
+        ("companion", "update-later") => core.set_update(Value::Null),
         ("companion", "note") => {
             let appid = value["appid"].as_u64().or(value["appid"].as_str().and_then(|id| id.parse().ok())).and_then(|id| u32::try_from(id).ok());
             if let (Some(appid), Some(id)) = (appid, value["id"].as_str()) { core.set_note(appid, id, value["text"].as_str().unwrap_or("")); }
@@ -832,9 +847,9 @@ fn main() {
             std::panic::set_hook(Box::new(|info| log(&format!("crash: {info}"))));
             log("started");
             let handle = app.handle().clone();
-            let updates = handle.clone();
+            let (updates, news) = (handle.clone(), bus.clone());
             std::thread::spawn(move || engine(handle, bus, inbox, folder));
-            std::thread::spawn(move || watch_updates(updates));
+            std::thread::spawn(move || watch_updates(updates, news));
             Ok(())
         })
         .build(tauri::generate_context!()).expect("Cheevio Companion couldn't start")

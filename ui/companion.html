@@ -133,6 +133,18 @@
     .play-game .bar b { display: block; height: 100%; background: #6ee0c0; }
     .play-game .left { font-weight: 700; font-size: 15px; text-align: right; }
     .play-game .left small { display: block; font-size: 10px; color: #6b6b6b; font-weight: 500; }
+    /* A newer version is out: a bar under the header on every tab, and a small button in mini mode. */
+    #update { display: flex; align-items: center; gap: 9px; margin: 0 10px 10px; padding: 5px 6px 5px 12px; border-radius: 12px; flex: none;
+      background: linear-gradient(90deg, rgba(170,0,48,.28), rgba(255,92,134,.1)); border: 1px solid rgba(255,92,134,.4); }
+    #update[hidden], #mini-update[hidden] { display: none; }
+    .up-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--perfect); flex: none; }
+    #up-title { flex: 1; min-width: 0; font-size: 12.5px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #up-go, #mini-update { border: none; border-radius: 999px; padding: 5px 12px; cursor: pointer; flex: none; color: #fff; font: 600 12px "Geom", sans-serif;
+      background: linear-gradient(90deg, var(--brand), var(--perfect)); }
+    #up-go:disabled, #mini-update:disabled { opacity: .55; cursor: default; }
+    #mini-update { padding: 2px 9px; font-size: 11px; }
+    #up-later { border: none; background: none; color: #8a8a8a; font-size: 15px; cursor: pointer; padding: 2px 5px; flex: none; }
+    #up-later:hover { color: #fff; }
     /* "?": Steam's guides for it. */
     .guide { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #2a2a2a; background: #151515; color: #8a8a8a;
       font: 600 11px "Geom", sans-serif; display: grid; place-items: center; flex: none; cursor: pointer; transition: color .15s, border-color .15s; }
@@ -259,6 +271,8 @@
       </span>
       <button class="hide-btn" id="hide-btn" title="Hide to tray">×</button>
     </header>
+    <div id="update" hidden><span class="up-dot"></span><b id="up-title"></b>
+      <button id="up-go" title="Cheevio Companion closes for a few seconds and opens again">Update</button><button id="up-later" title="Hide until the app starts again" aria-label="Later">×</button></div>
     <div id="tools" hidden>
       <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
         <input id="find" type="search" placeholder="Search" aria-label="Search"></label>
@@ -269,6 +283,7 @@
   <div id="mini" class="window" hidden>
     <div id="bar" data-drag>
       <span class="star">★</span>
+      <button id="mini-update" title="Cheevio Companion closes for a few seconds and opens again" hidden>Update</button>
       <span id="bar-text">No game running.</span>
       <button class="hide-btn" id="mini-hide" title="Hide to tray">×</button>
     </div>
@@ -553,9 +568,23 @@
     const applyScope = () => document.querySelectorAll("#scope .tab").forEach((t) => t.classList.toggle("active", t.dataset.scope === scope));
     applyScope();
 
+    // A newer version of the app: the bar, on every tab, and the mini window's button.
+    function renderUpdate(u) {
+      document.getElementById("update").hidden = document.getElementById("mini-update").hidden = !u;
+      if (!u) return;
+      document.getElementById("up-title").textContent = u.failed ? "Didn't work, try again" : "Version " + u.version + " is out";
+      document.getElementById("up-later").hidden = Boolean(u.busy);
+      for (const id of ["up-go", "mini-update"]) {
+        const button = document.getElementById(id);
+        button.disabled = Boolean(u.busy);
+        button.textContent = u.busy ? "Updating…" : "Update";
+      }
+    }
+
     let drawn = null;   // what was drawn last (which game or list)
     function render(v) {
       const what = v.state + ":" + (v.appid ?? "") + ":" + (v.steamid ?? "");
+      renderUpdate(v.update);
       view.classList.toggle("still", what === drawn);
       if (what !== drawn) view.scrollTop = 0;
       drawn = what;
@@ -609,6 +638,8 @@
     // game on cheevio.sylent.eu, the × buttons hide to the tray (bridge.js).
     document.addEventListener("click", (event) => {
       if (event.target.closest(".hide-btn")) { window.companion.hide(); return; }
+      if (event.target.closest("#up-go, #mini-update")) { window.companion.update(); return; }
+      if (event.target.closest("#up-later")) { window.companion.updateLater(); return; }
       if (event.target.closest("#welcomed")) { window.companion.welcomed(); return; }
       const guide = event.target.closest("[data-guide]");
       if (guide) { window.companion.open(guide.dataset.guide); return; }
