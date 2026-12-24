@@ -213,20 +213,23 @@ pub fn stats_file(root: &Path, accountid: &str, appid: u32) -> PathBuf {
     root.join("appcache").join("stats").join(format!("UserGameStats_{accountid}_{appid}.bin"))
 }
 
+/// Whether this stat of a schema holds achievement bits: Steam writes its type as a number (4), or by name.
+fn holds_achievements(def: &Node) -> bool {
+    def.get("type_int").or(def.get("type")).is_some_and(|kind| kind.number() == Some(4) || kind.text().is_some_and(|name| name.eq_ignore_ascii_case("ACHIEVEMENTS")))
+}
+
 /// How many achievements this game has, by its schema on this PC (None: Steam keeps none here).
 pub fn local_total(root: &Path, appid: u32) -> Option<usize> {
-    const ACHIEVEMENTS: i64 = 4;
     let schema = root.join("appcache").join("stats").join(format!("UserGameStatsSchema_{appid}.bin"));
     let schema = parse_binary(&std::fs::read(schema).ok()?)?;
     let stats = schema.items().first()?.1.get("stats")?;
-    Some(stats.items().iter().filter(|(_, def)| def.get("type_int").or(def.get("type")).and_then(Node::number) == Some(ACHIEVEMENTS))
+    Some(stats.items().iter().filter(|(_, def)| holds_achievements(def))
         .map(|(_, def)| def.get("bits").map_or(0, |bits| bits.items().iter().filter(|(_, b)| b.get("name").is_some()).count())).sum())
 }
 
 /// The achievements this account has in this game: id -> when (Unix seconds, 0 when unknown).
 /// None when Steam keeps nothing here for it, or it can't be read: the helper's answer is used alone.
 pub fn local_unlocks(root: &Path, accountid: &str, appid: u32) -> Option<HashMap<String, i64>> {
-    const ACHIEVEMENTS: i64 = 4; // the stat type that holds achievement bits
     let mine = parse_binary(&std::fs::read(stats_file(root, accountid, appid)).ok()?)?;
     let schema = root.join("appcache").join("stats").join(format!("UserGameStatsSchema_{appid}.bin"));
     let schema = parse_binary(&std::fs::read(schema).ok()?)?;
@@ -234,7 +237,7 @@ pub fn local_unlocks(root: &Path, accountid: &str, appid: u32) -> Option<HashMap
     let stats = schema.items().first()?.1.get("stats")?;
     let mut out = HashMap::new();
     for (stat, def) in stats.items() {
-        if def.get("type_int").or(def.get("type")).and_then(Node::number) != Some(ACHIEVEMENTS) { continue; }
+        if !holds_achievements(def) { continue; }
         let (Some(bits), Some(have)) = (def.get("bits"), mine.get(stat)) else { continue };
         let Some(data) = have.get("data").and_then(Node::number) else { continue };
         for (key, bit_def) in bits.items() {

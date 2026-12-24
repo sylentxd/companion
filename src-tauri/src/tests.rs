@@ -137,6 +137,12 @@ fn history(c: &mut Core<Fake>) -> usize { c.set_view("history"); let n = c.host.
     c.toggle_hunt(HK, "A30"); assert_eq!((c.host.view["next"][0]["id"].clone(), c.host.view["next"][0]["hunted"].clone()), (json!("A30"), json!(true)));
     assert_eq!(c.host.view["next"][3]["name"], "Hidden achievement");
     c.set_view("hunts"); assert_eq!(c.host.view["groups"][0]["items"][0]["name"], "Ach 30");
+    // How to get it, there too; a hidden one stays a secret.
+    let row = c.host.view["groups"][0]["items"][0].clone(); assert_eq!((row["desc"].clone(), row["percent"].clone()), (json!("Do 30"), json!(60.0)));
+    assert!(row["guide"].as_str().unwrap().ends_with("?searchText=Ach%2030"));
+    c.toggle_hunt(HK, "A60"); let row = c.host.view["groups"][0]["items"][1].clone(); assert_eq!((row["name"].as_str(), row["reveal"].as_str()), (Some("Hidden achievement"), Some("Ach 60: Do 60")));
+    assert!(row["desc"].is_null() && row["guide"].as_str().unwrap().ends_with("?searchText=")); c.toggle_hunt(HK, "A60");
+    c.toggle_hunt(620, "P"); let row = c.host.view["groups"][1]["items"][0].clone(); assert!(row["name"] == "Achievement P" && row["guide"].as_str().unwrap().ends_with("?searchText=")); c.toggle_hunt(620, "P");
     c.refresh(); answer(&mut c, list(21)); assert_eq!(c.host.view["state"], "hunts"); // not pulled out of the list
     c.toggle_hunt(HK, "A30"); assert!(c.host.view["note"].is_string()); c.set_view("game");
     c.set_setting("sound", json!(true)); c.host.local.insert("1".into(), local(22, at(22, 15, 1))); c.local_changed(); assert_eq!(c.host.chimes, 1);
@@ -177,6 +183,10 @@ fn kv(value: &Value) -> Vec<u8> {
     std::fs::write(stats.join("UserGameStatsSchema_5.bin"), kv(&json!({ "5": { "stats": { "1": { "type": "4", "bits": { "0": { "name": "ONE", "bit": 0 }, "31": { "name": "LAST", "bit": 31 }, "2": { "name": "NOT", "bit": 2 } } }, "9": { "type": "1" } } } }))).unwrap();
     std::fs::write(stats.join("UserGameStats_7_5.bin"), kv(&json!({ "cache": { "crc": 1, "1": { "data": 0x8000_0001u32 as i32, "AchievementTimes": { "0": 1_700_000_000 } } } }))).unwrap();
     assert_eq!(local_unlocks(&root, "7", 5), Some(HashMap::from([("ONE".into(), 1_700_000_000), ("LAST".into(), 0)])));
+    // (Steam names the type these days.)
+    std::fs::write(stats.join("UserGameStatsSchema_6.bin"), kv(&json!({ "6": { "stats": { "1": { "type": "ACHIEVEMENTS", "bits": { "0": { "name": "NO" }, "6": { "name": "YES" } } }, "2": { "type": "INT" } } } }))).unwrap();
+    std::fs::write(stats.join("UserGameStats_7_6.bin"), kv(&json!({ "cache": { "1": { "data": 64, "AchievementTimes": { "6": 1_798_098_490 } } } }))).unwrap();
+    assert_eq!(local_unlocks(&root, "7", 6), Some(HashMap::from([("YES".into(), 1_798_098_490)]))); assert_eq!(steam::local_total(&root, 6), Some(2));
     std::fs::write(stats.join("UserGameStats_7_5.bin"), b"\0junk").unwrap(); assert_eq!(local_unlocks(&root, "7", 5), None);
     std::fs::write(root.join("config/loginusers.vdf"), "\"users\"\n{\n\t\"76561198000000001\"\n\t{\n\t\t\"PersonaName\"\t\t\"A \\\"q\\\" {x}\"\n\t\t\"Timestamp\"\t\t\"5\"\n\t}\n\t\"76561198000000002\"\n\t{\n\t\t\"PersonaName\"\t\t\"Newer\"\n\t\t\"Timestamp\"\t\t\"9\"\n\t}\n}\n").unwrap();
     let who = identities(&root); assert_eq!((who[0].persona.as_str(), who[1].persona.as_str(), who[1].accountid.as_str()), ("Newer", "A \"q\" {x}", "39734273"));

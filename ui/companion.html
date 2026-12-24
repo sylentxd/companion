@@ -137,6 +137,10 @@
     .guide { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #2a2a2a; background: #151515; color: #8a8a8a;
       font: 600 11px "Geom", sans-serif; display: grid; place-items: center; flex: none; cursor: pointer; transition: color .15s, border-color .15s; }
     .guide:hover { color: var(--text); border-color: var(--line-hover); }
+    /* The same in the hunt list, in words. */
+    .how { align-self: flex-start; margin-top: 5px; padding: 2px 9px; border-radius: 999px; border: 1px solid #2a2a2a; background: #151515; color: #b5b5b5;
+      font: 600 11px "Geom", sans-serif; cursor: pointer; transition: color .15s, border-color .15s; }
+    .how:hover { color: var(--text); border-color: var(--line-hover); }
     li .pin { width: 18px; height: 18px; flex: none; color: #3a3a3a; cursor: pointer; display: grid; transition: color .15s; }
     li .pin:hover { color: #6b6b6b; }
     li .pin.on { color: var(--perfect); }
@@ -496,10 +500,12 @@
           html += '<section><p class="next-title">' + esc(g.name) + "</p><ul>";
           for (const a of g.items) {
             html += '<li data-url="' + esc(a.url) + '" data-find="' + esc((a.name + " " + g.name).toLowerCase()) + '">' +
-              '<span class="body"><span class="name">' + esc(a.name) + "</span>" + aboutHtml({ memo: a.memo }) + "</span>" +
+              iconHtml(a.icon, bandColor(a.percent)) + '<span class="body"><span class="name">' + esc(a.name) + "</span>" +
+              (a.percent == null ? "" : '<span class="rare" style="color:' + bandColor(a.percent) + '">' + esc(rarity(a.percent)) + "</span>") + aboutHtml(a) +
+              (a.guide ? '<button class="how" data-guide="' + esc(a.guide) + '" title="Steam guides for this one">Guide ↗</button>' : "") + "</span>" +
               '<span class="pin' + (a.goal ? " on" : "") + '" data-appid="' + esc(a.appid) + '" data-id="' + esc(a.id) + '" title="' +
               (a.goal ? "Current goal: click to unpin" : "Make it the current goal") + '">' + PIN + "</span>" +
-              '<span class="star hunted" data-appid="' + esc(a.appid) + '" data-id="' + esc(a.id) + '" title="Hunting: click to stop">★</span></li>';
+              '<span class="star hunted" data-appid="' + esc(a.appid) + '" data-id="' + esc(a.id) + '" title="Hunting: click to stop">★</span>' + warnHtml(a.warn) + "</li>";
           }
           html += "</ul></section>";
         }

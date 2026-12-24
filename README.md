@@ -125,7 +125,8 @@ them. With Rust installed the usual way instead, `build.cmd` just uses that.
 - **Click an achievement**: opens that game on cheevio.sylent.eu in your default browser.
 - **Hunt list**: the star on each achievement marks it as a hunt target; hunted
   achievements float to the top. The **★ button** in the window header opens the hunt
-  overview: every starred achievement across all games, grouped by game — the star
+  overview: every starred achievement across all games, grouped by game, each with what
+  to do, how rare it is and a Guide button (Steam's guides) — the star
   un-stars, a row opens the game on the site. Names come from the helper (cached);
   games the app has never seen show as "App <appid>".
 - **Current goal**: pin one hunted achievement per game (the pin in the Hunts tab); it sits on top of the game view,

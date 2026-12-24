@@ -885,18 +885,10 @@ impl<H: Host> Core<H> {
             .then(gone.contains(a.id.as_str()).cmp(&gone.contains(b.id.as_str())))
             .then(a.percent.unwrap_or(100.0).total_cmp(&b.percent.unwrap_or(100.0))));
         let item = |a: &Ach| {
-            let def = self.def(game.appid, &a.id);
-            let hidden = def.is_some_and(|d| d.hidden);
-            let desc = def.map_or("", |d| d.description.as_str());
-            // A hidden one's name and description: only shown while the mouse is on it.
-            let reveal = (hidden && !desc.is_empty()).then(|| format!("{}: {desc}", a.name));
-            json!({ "id": a.id, "percent": a.percent, "hunted": hunts.contains(&a.id), "icon": def.and_then(|d| d.icon.as_ref()),
-                "name": if hidden { "Hidden achievement" } else { &a.name }, "guide": guide(game.appid, if hidden { "" } else { &a.name }),
-                "desc": if hidden { None } else { Some(desc).filter(|d| !d.is_empty()) }, "reveal": reveal,
-                "memo": self.data.notes.get(&format!("{}:{}", game.appid, a.id)),
-                // (A hidden one's: they could give it away.)
-                "warn": if hidden { vec![] } else { self.warnings(game.appid, &a.id) },
-                "friends": friends.map_or(Value::Null, |f| f["have"][&a.id].clone()) })
+            let mut item = self.about(game.appid, &a.id, &a.name, a.percent);
+            item["hunted"] = json!(hunts.contains(&a.id));
+            item["friends"] = friends.map_or(Value::Null, |f| f["have"][&a.id].clone());
+            item
         };
         // The goal (still locked) on top; not again in the list.
         let goal = self.data.goals.get(&game.appid.to_string()).and_then(|id| next.iter().find(|a| a.id == *id)).map(|a| {
@@ -917,6 +909,21 @@ impl<H: Host> Core<H> {
         self.show(view);
     }
 
+    /// One achievement as a row shows it: what it is, how to get it, and the player's note.
+    fn about(&self, appid: u32, id: &str, name: &str, percent: Option<f64>) -> Value {
+        let def = self.def(appid, id);
+        let hidden = def.is_some_and(|d| d.hidden);
+        let desc = def.map_or("", |d| d.description.as_str());
+        // A hidden one's name and description: only shown while the mouse is on it.
+        let reveal = (hidden && !desc.is_empty()).then(|| format!("{name}: {desc}"));
+        json!({ "id": id, "percent": percent, "icon": def.and_then(|d| d.icon.as_ref()),
+            "name": if hidden { "Hidden achievement" } else { name }, "guide": guide(appid, if hidden { "" } else { name }),
+            "desc": if hidden { None } else { Some(desc).filter(|d| !d.is_empty()) }, "reveal": reveal,
+            "memo": self.data.notes.get(&format!("{appid}:{id}")),
+            // (A hidden one's: they could give it away.)
+            "warn": if hidden { vec![] } else { self.warnings(appid, id) } })
+    }
+
     /// Every starred achievement, by game. (ask: have the missing names fetched; they're drawn in when they come.)
     fn show_hunts(&mut self, ask: bool) {
         let mut groups = Vec::new();
@@ -924,10 +931,14 @@ impl<H: Host> Core<H> {
             let Ok(appid) = key.parse::<u32>() else { continue };
             if ask && !self.defs.contains_key(&appid) { self.host.ask_defs(appid); }
             let items: Vec<Value> = ids.iter().map(|id| {
-                let name = match self.def(appid, id) {
-                    Some(d) if d.hidden => "Hidden achievement".to_string(), Some(d) => d.name.clone(), None => format!("Achievement {id}") };
-                json!({ "id": id, "appid": appid, "url": self.url(appid), "name": name, "goal": self.data.goals.get(key).is_some_and(|g| g == id),
-                    "memo": self.data.notes.get(&format!("{appid}:{id}")) })
+                let mut item = match self.def(appid, id) {
+                    Some(d) => self.about(appid, id, &d.name, d.percent),
+                    // (Not known yet: its id is no name to search guides for.)
+                    None => { let mut item = self.about(appid, id, &format!("Achievement {id}"), None); item["guide"] = json!(guide(appid, "")); item }
+                };
+                item["appid"] = json!(appid); item["url"] = json!(self.url(appid));
+                item["goal"] = json!(self.data.goals.get(key).is_some_and(|g| g == id));
+                item
             }).collect();
             groups.push(json!({ "appid": appid, "name": self.game_name(appid), "url": self.url(appid), "items": items }));
         }
